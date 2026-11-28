@@ -1,25 +1,42 @@
-// supabase/functions/voting-api/index.ts
+// supabase/functions/voting-api/index.ts  (VERSION 2)
 //
-// NOTE: Supabase Edge Functions run on Deno (TypeScript), not Node.js. The code below is
-// ordinary modern TypeScript; only the import style (npm: prefix) differs from Node.
+// NOTE: Supabase Edge Functions run on Deno (TypeScript), not Node.js.
 //
-// Three routes:
-//   GET  /voting-api/public-key    -> RSA public key so the browser can blind its token
-//   POST /voting-api/issue-token   -> ID + face check, then BLIND-SIGNS the voter's blinded token
-//   POST /voting-api/cast-vote     -> verifies the unblinded signature, then writes to the blockchain
+// Three routes (the voter's two ballots, provincial then national, travel together):
+//   POST /voting-api/identify       ID + face check. Returns the voter's area and the signing keys for it.
+//   POST /voting-api/issue-tokens   Blind-signs one token per ballot (one set per voter per round).
+//   POST /voting-api/cast           Verifies both tokens, then writes BOTH ballots in ONE blockchain transaction.
 //
-// PRIVACY MODEL (why identity and ballot are separated):
-//   1. The browser invents a random 32-byte token and "blinds" it (multiplies by a random factor).
-//   2. /issue-token sees WHO the voter is, but only ever sees the blinded value, so it cannot
-//      know the final token. It marks the ID as "token issued" (one token per citizen).
-//   3. The browser removes the blinding factor and gets a valid authority signature on the token.
-//   4. /cast-vote sees the token + signature + party choice, but has no idea who the voter is.
+// WHY IDENTITY AND BALLOT STAY SEPARATE:
+//   /identify and /issue-tokens know WHO the voter is, but only ever see blinded values, so they cannot
+//   know the real tokens. /cast sees the real tokens and the choices, but has no idea who the voter is.
+//   The signing key itself proves which municipality and ballot a token belongs to.
 //
-// PROTOTYPE LIMITS: network metadata (IP address, timing) could still link steps 2 and 4 if the
-// same operator logs everything. See README for production hardening.
+// PROTOTYPE LIMITS: if one operator logs IP addresses and timestamps for both steps, they could still
+// correlate them. See the README for production hardening.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ethers } from "npm:ethers@6";
+import {
+  ballotIndex,
+  blindSign,
+  BALLOT_NAMES,
+  CHOICE_NO_VOTE,
+  cleanComment,
+  decryptHex,
+  encryptHex,
+  generateRsaKey,
+  HttpError,
+  mockBiometricCheck,
+  parseBigHex,
+  signSession,
+  validateChoice,
+  validateSouthAfricanId,
+  verifySession,
+  verifyTokenSignature,
+  verifyVoteSignature,
+} from "./lib.ts";
+import { MUNICIPALITIES } from "./geography.ts";
 
 // ----------------------------------------------------------------------------- HTTP helpers
 
@@ -28,14 +45,6 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
-
-class HttpError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 function reply(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -60,214 +69,29 @@ function secret(name: string): string {
   return value;
 }
 
-// ----------------------------------------------------------------------------- byte / bigint helpers
-
-const encoder = new TextEncoder();
-
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
-  if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
-    throw new HttpError(400, "Malformed hex value.");
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function bytesToBigInt(bytes: Uint8Array): bigint {
-  let hex = "";
-  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
-  return BigInt("0x" + (hex === "" ? "0" : hex));
-}
-
-function concatBytes(...parts: Uint8Array[]): Uint8Array {
-  const total = parts.reduce((sum, p) => sum + p.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.length;
-  }
-  return out;
-}
-
-/** Parses a hex string (no 0x needed) of at most ~4096 bits into a bigint. */
-function parseBigHex(value: unknown, label: string): bigint {
-  const text = String(value ?? "");
-  if (!/^[0-9a-fA-F]{1,1100}$/.test(text)) {
-    throw new HttpError(400, `${label} is not valid hex.`);
-  }
-  return BigInt("0x" + text);
-}
-
-/** Square-and-multiply modular exponentiation: base^exp mod modulus. */
-function modPow(base: bigint, exp: bigint, modulus: bigint): bigint {
-  let result = 1n;
-  let b = base % modulus;
-  let e = exp;
-  while (e > 0n) {
-    if (e & 1n) result = (result * b) % modulus;
-    b = (b * b) % modulus;
-    e >>= 1n;
-  }
-  return result;
-}
-
-// ----------------------------------------------------------------------------- RSA blind signatures
-
-interface RsaKey {
-  n: bigint;
-  e: bigint;
-  d: bigint;
-}
-
-let cachedKey: RsaKey | null = null;
-
-function rsaKey(): RsaKey {
-  if (!cachedKey) {
-    cachedKey = {
-      n: BigInt("0x" + secret("RSA_N")),
-      e: BigInt("0x" + secret("RSA_E")),
-      d: BigInt("0x" + secret("RSA_D")),
-    };
-  }
-  return cachedKey;
-}
-
-/**
- * Full-domain hash: stretches SHA-256 over the whole RSA modulus size (9 x 256 = 2304 bits,
- * then reduced mod n). MUST be byte-for-byte identical to the browser implementation.
- */
-async function fullDomainHash(tokenHex: string, n: bigint): Promise<bigint> {
-  const tokenBytes = hexToBytes(tokenHex);
-  const blocks: Uint8Array[] = [];
-  for (let counter = 0; counter < 9; counter++) {
-    const input = concatBytes(
-      encoder.encode("SAVOTE-FDH-v1"),
-      Uint8Array.of(counter),
-      tokenBytes,
-    );
-    blocks.push(new Uint8Array(await crypto.subtle.digest("SHA-256", input)));
-  }
-  return bytesToBigInt(concatBytes(...blocks)) % n;
-}
-
-// ----------------------------------------------------------------------------- mock Home Affairs
-
-interface IdCheck {
-  valid: boolean;
-  reason?: string;
-}
-
-/**
- * Validates the structure of a South African ID number (13 digits):
- *   YYMMDD  SSSS  C  A  Z
- *   birth   seq   citizen(0/1)  legacy(8/9)  Luhn check digit
- */
-function validateSouthAfricanId(id: string): IdCheck {
-  if (!/^\d{13}$/.test(id)) {
-    return { valid: false, reason: "An ID number must be exactly 13 digits." };
-  }
-
-  const yy = Number(id.slice(0, 2));
-  const month = Number(id.slice(2, 4));
-  const day = Number(id.slice(4, 6));
-
-  // Two-digit years are ambiguous. Assume 20xx unless that would be in the future.
-  const now = new Date();
-  let year = 2000 + yy;
-  if (new Date(Date.UTC(year, month - 1, day)) > now) year = 1900 + yy;
-
-  const birth = new Date(Date.UTC(year, month - 1, day));
-  const dateIsReal =
-    birth.getUTCFullYear() === year &&
-    birth.getUTCMonth() === month - 1 &&
-    birth.getUTCDate() === day;
-  if (!dateIsReal) {
-    return { valid: false, reason: "The date of birth inside this ID number is not a real date." };
-  }
-
-  if (id[10] !== "0" && id[10] !== "1") {
-    return { valid: false, reason: "The citizenship digit of this ID number is invalid." };
-  }
-
-  // Luhn checksum: from the right, double every second digit.
-  let sum = 0;
-  for (let i = 0; i < 13; i++) {
-    let digit = Number(id[i]);
-    if ((12 - i) % 2 === 1) {
-      digit *= 2;
-      if (digit > 9) digit -= 9;
-    }
-    sum += digit;
-  }
-  if (sum % 10 !== 0) {
-    return { valid: false, reason: "This ID number fails the checksum test. Check for a typing mistake." };
-  }
-
-  let age = now.getUTCFullYear() - year;
-  const birthdayPassed =
-    now.getUTCMonth() > month - 1 ||
-    (now.getUTCMonth() === month - 1 && now.getUTCDate() >= day);
-  if (!birthdayPassed) age -= 1;
-  if (age < 18) {
-    return { valid: false, reason: "Voters must be 18 or older." };
-  }
-
-  return { valid: true };
-}
-
-// ----------------------------------------------------------------------------- mock biometrics
-
-interface FaceCheck {
-  passed: boolean;
-  reason: string;
-  score: number;
-}
-
-/**
- * DUMMY facial check. A real system would call a certified liveness + face-matching service
- * and compare against the Home Affairs photo. Here we only confirm that a real image-sized
- * payload arrived, then derive a deterministic pseudo "match score" from the image hash.
- */
-async function mockBiometricCheck(faceImageBase64: string): Promise<FaceCheck> {
-  if (Deno.env.get("MOCK_BIOMETRIC_FAIL") === "true") {
-    return { passed: false, score: 0.31, reason: "Face did not match the Home Affairs photo (simulated failure)." };
-  }
-
-  const payload = faceImageBase64.replace(/^data:image\/\w+;base64,/, "");
-  let bytes: Uint8Array;
-  try {
-    bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
-  } catch {
-    return { passed: false, score: 0, reason: "The camera image could not be read. Please try again." };
-  }
-
-  if (bytes.length < 1500) {
-    return { passed: false, score: 0, reason: "No face detected in the camera frame. Please try again." };
-  }
-
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const score = 0.9 + (digest[0] / 255) * 0.09; // always between 0.90 and 0.99
-  return { passed: score >= 0.85, score, reason: "ok" };
-}
-
-// ----------------------------------------------------------------------------- Supabase + chain clients
+// ----------------------------------------------------------------------------- clients
 
 function getSupabase() {
   return createClient(secret("SUPABASE_URL"), secret("SUPABASE_SERVICE_ROLE_KEY"), {
     auth: { persistSession: false },
   });
 }
+type Db = ReturnType<typeof getSupabase>;
 
 const CONTRACT_ABI = [
-  "function partyCount() view returns (uint8)",
   "function electionOpen() view returns (bool)",
-  "function tokenStatus(bytes32) view returns (uint8)",
-  "function authorizeVoterToken(bytes32 blindSignature)",
-  "function castVote(bytes32 blindSignature, uint8 partyId)",
+  "function partyCount() view returns (uint8)",
+  "function currentRound(uint8 ballot, uint16 municipalityId) view returns (uint8)",
+  "function tokenUsed(bytes32) view returns (bool)",
+  "function castVotes((bytes32 token, uint8 ballot, uint16 municipalityId, uint8 choice)[] votes)",
+  "error NotRelayer()",
+  "error ElectionNotOpen()",
+  "error InvalidBallot()",
+  "error InvalidArea()",
+  "error InvalidChoice()",
+  "error InvalidToken()",
+  "error TokenAlreadyUsed()",
+  "error EmptyBatch()",
 ];
 
 function getChain() {
@@ -280,11 +104,7 @@ function getChain() {
   return { provider, contract };
 }
 
-/**
- * Public RPCs sometimes under-estimate the priority fee ("tip"), which leaves transactions
- * stuck. We force a safe minimum, set by the MIN_PRIORITY_GWEI secret:
- *   Ethereum Sepolia: 2 (default)      Polygon Amoy: 30 (Polygon rejects tips below ~25 gwei)
- */
+/** Public RPCs sometimes under-estimate the priority fee. MIN_PRIORITY_GWEI sets a safe floor. */
 async function feeOverrides(provider: ethers.JsonRpcProvider) {
   const fee = await provider.getFeeData();
   const minTip = ethers.parseUnits(Deno.env.get("MIN_PRIORITY_GWEI") ?? "2", "gwei");
@@ -294,149 +114,262 @@ async function feeOverrides(provider: ethers.JsonRpcProvider) {
   return { maxPriorityFeePerGas: tip, maxFeePerGas: maxFee };
 }
 
-// ----------------------------------------------------------------------------- route: public key
+// ----------------------------------------------------------------------------- signing keys
 
-function getPublicKey() {
-  const { n, e } = rsaKey();
-  return { n: n.toString(16), e: e.toString(16) };
+interface KeyRow {
+  n: string;
+  e: string;
+  d_enc: string;
 }
 
-// ----------------------------------------------------------------------------- route: issue token
+/**
+ * Finds the signing key for (municipality, ballot, round). When `create` is true and none exists yet,
+ * a new RSA key is made, its private half is encrypted, and it is stored. Two requests that race to
+ * create the same key both end up using whichever one was stored first.
+ */
+async function getKeyRow(db: Db, label: string, ballot: number, round: number, create: boolean): Promise<KeyRow> {
+  const lookup = () =>
+    db.from("signing_keys").select("n, e, d_enc")
+      .eq("municipality", label).eq("ballot_type", ballot).eq("key_version", round).maybeSingle();
 
-async function issueToken(body: Record<string, unknown>) {
+  let found = await lookup();
+  if (found.error) throw new HttpError(500, `Key lookup failed: ${found.error.message}`);
+
+  if (!found.data) {
+    if (!create) throw new HttpError(403, "No signing key exists for this area, so this token cannot be valid.");
+    const fresh = await generateRsaKey();
+    const insert = await db.from("signing_keys").upsert(
+      {
+        municipality: label,
+        ballot_type: ballot,
+        key_version: round,
+        n: fresh.n,
+        e: fresh.e,
+        d_enc: await encryptHex(secret("KEY_ENCRYPTION_SECRET"), fresh.d),
+      },
+      { onConflict: "municipality,ballot_type,key_version", ignoreDuplicates: true },
+    );
+    if (insert.error) throw new HttpError(500, `Could not store the signing key: ${insert.error.message}`);
+    found = await lookup();
+    if (found.error || !found.data) throw new HttpError(500, "Could not create the signing key.");
+  }
+  return found.data as KeyRow;
+}
+
+function findMunicipality(label: unknown) {
+  const municipality = MUNICIPALITIES.find((m) => m.label === String(label ?? ""));
+  if (!municipality) throw new HttpError(400, "That municipality is not recognised.");
+  return municipality;
+}
+
+// ----------------------------------------------------------------------------- route: identify
+
+async function identify(body: Record<string, unknown>) {
   const idNumber = String(body.idNumber ?? "").trim();
   const faceImage = String(body.faceImage ?? "");
 
-  // 1. Is it a structurally valid South African ID of an adult?
+  // 1. A structurally valid South African ID of an adult?
   const idCheck = validateSouthAfricanId(idNumber);
   if (!idCheck.valid) throw new HttpError(422, idCheck.reason ?? "Invalid ID number.");
 
-  // 2. Is the person in the (mock) Home Affairs registry?
-  const supabase = getSupabase();
-  const { data: person, error: lookupError } = await supabase
-    .from("mock_registry")
-    .select("id_number, full_name, token_issued")
-    .eq("id_number", idNumber)
-    .maybeSingle();
-  if (lookupError) throw new HttpError(500, `Registry lookup failed: ${lookupError.message}`);
+  // 2. In the (mock) Home Affairs registry, with an area?
+  const db = getSupabase();
+  const lookup = await db.from("mock_registry")
+    .select("id_number, full_name, province, municipality").eq("id_number", idNumber).maybeSingle();
+  if (lookup.error) throw new HttpError(500, `Registry lookup failed: ${lookup.error.message}`);
+  const person = lookup.data;
   if (!person) throw new HttpError(404, "This ID number was not found in the Home Affairs registry.");
-  if (person.token_issued) {
-    throw new HttpError(409, "A ballot token has already been issued for this ID number.");
+  if (!person.municipality) {
+    throw new HttpError(422, "This registration has no municipality. Please use one of the version 2 test voters.");
   }
+  const municipality = findMunicipality(person.municipality);
 
-  // 3. Dummy biometric check (done BEFORE we burn the one-time issuance).
-  const face = await mockBiometricCheck(faceImage);
+  // 3. Is the election open, set up, and which round is this voter's area in?
+  const { contract } = getChain();
+  if (!(await contract.electionOpen())) throw new HttpError(409, "The election is closed.");
+  const rounds = [
+    Number(await contract.currentRound(0, municipality.id)),
+    Number(await contract.currentRound(1, municipality.id)),
+  ];
+
+  // 4. Has this voter already been given ballots for the current round?
+  const issued = await db.from("token_issuance").select("ballot_type, round").eq("id_number", idNumber);
+  if (issued.error) throw new HttpError(500, `Could not check earlier issuance: ${issued.error.message}`);
+  const already = (issued.data ?? []).some((row) => row.round === rounds[row.ballot_type]);
+  if (already) throw new HttpError(409, "Ballots have already been issued for this ID number.");
+
+  // 5. Dummy biometric check
+  const face = await mockBiometricCheck(faceImage, Deno.env.get("MOCK_BIOMETRIC_FAIL") === "true");
   if (!face.passed) throw new HttpError(401, face.reason);
 
-  // 4. Validate the blinded message sent by the browser.
-  const { n, d } = rsaKey();
-  const blinded = parseBigHex(body.blindedMessage, "blindedMessage");
-  if (blinded <= 1n || blinded >= n) throw new HttpError(400, "blindedMessage is out of range.");
+  // 6. The signing keys for this voter's municipality (public halves only)
+  const provincialKey = await getKeyRow(db, municipality.label, 0, rounds[0], true);
+  const nationalKey = await getKeyRow(db, municipality.label, 1, rounds[1], true);
 
-  // 5. Atomically claim the one-time issuance. If two requests race, only one row updates.
-  const { data: claimed, error: claimError } = await supabase
-    .from("mock_registry")
-    .update({ token_issued: true, token_issued_at: new Date().toISOString() })
-    .eq("id_number", idNumber)
-    .eq("token_issued", false)
-    .select("id_number");
-  if (claimError) throw new HttpError(500, `Could not record token issuance: ${claimError.message}`);
-  if (!claimed || claimed.length === 0) {
-    throw new HttpError(409, "A ballot token has already been issued for this ID number.");
+  const session = await signSession(secret("SESSION_SECRET"), {
+    id: idNumber,
+    muni: municipality.label,
+    rounds,
+    exp: Date.now() + 20 * 60 * 1000,
+  });
+
+  return {
+    voterName: person.full_name,
+    province: municipality.province,
+    municipality: municipality.label,
+    municipalityName: municipality.name,
+    session,
+    keys: {
+      provincial: { n: provincialKey.n, e: provincialKey.e },
+      national: { n: nationalKey.n, e: nationalKey.e },
+    },
+  };
+}
+
+// ----------------------------------------------------------------------------- route: issue tokens
+
+async function issueTokens(body: Record<string, unknown>) {
+  const session = await verifySession(secret("SESSION_SECRET"), body.session);
+  const idNumber = String(session.id);
+  const municipality = findMunicipality(session.muni);
+  const rounds = session.rounds as number[];
+
+  const blinded = body.blinded as Record<string, unknown> | undefined;
+  const blindedValues = [parseBigHex(blinded?.provincial, "provincial"), parseBigHex(blinded?.national, "national")];
+
+  // The area must not have moved to a new round (a re-vote) since the voter was identified.
+  const { contract } = getChain();
+  for (const ballot of [0, 1]) {
+    if (Number(await contract.currentRound(ballot, municipality.id)) !== rounds[ballot]) {
+      throw new HttpError(409, "Voting in your area changed while you were signing in. Please verify again.");
+    }
   }
 
-  // 6. Blind-sign. We never learn the real token; we sign a scrambled number.
+  // Claim BOTH ballots in one database statement. If this voter already has them, nothing is written.
+  const db = getSupabase();
+  const claim = await db.from("token_issuance").insert([
+    { id_number: idNumber, ballot_type: 0, round: rounds[0] },
+    { id_number: idNumber, ballot_type: 1, round: rounds[1] },
+  ]);
+  if (claim.error) {
+    if (claim.error.code === "23505") throw new HttpError(409, "Ballots have already been issued for this ID number.");
+    throw new HttpError(500, `Could not record the ballot issuance: ${claim.error.message}`);
+  }
+
+  // Blind-sign. We never see the real tokens; we sign scrambled numbers.
   try {
-    const blindSignature = modPow(blinded, d, n);
-    return {
-      blindSignature: blindSignature.toString(16),
-      voterName: person.full_name,
-      biometricScore: Number(face.score.toFixed(3)),
-    };
+    const signatures: string[] = [];
+    for (const ballot of [0, 1]) {
+      const row = await getKeyRow(db, municipality.label, ballot, rounds[ballot], false);
+      const d = BigInt("0x" + await decryptHex(secret("KEY_ENCRYPTION_SECRET"), row.d_enc));
+      signatures.push(blindSign(blindedValues[ballot], d, BigInt("0x" + row.n)).toString(16));
+    }
+    return { signatures: { provincial: signatures[0], national: signatures[1] } };
   } catch (err) {
     // Roll the claim back so a server fault does not lock the citizen out.
-    await supabase
-      .from("mock_registry")
-      .update({ token_issued: false, token_issued_at: null })
-      .eq("id_number", idNumber);
+    for (const ballot of [0, 1]) {
+      await db.from("token_issuance").delete()
+        .eq("id_number", idNumber).eq("ballot_type", ballot).eq("round", rounds[ballot]);
+    }
     throw err;
   }
 }
 
-// ----------------------------------------------------------------------------- route: cast vote
+// ----------------------------------------------------------------------------- route: cast
 
-async function castVote(body: Record<string, unknown>) {
-  const token = String(body.token ?? "");
-  const partyId = Number(body.partyId);
-  const voteSignature = String(body.voteSignature ?? "");
-
-  if (!/^0x[0-9a-fA-F]{64}$/.test(token)) {
-    throw new HttpError(400, "Ballot token must be 32 bytes of hex (0x followed by 64 characters).");
-  }
-  if (!Number.isInteger(partyId) || partyId < 0 || partyId > 255) {
-    throw new HttpError(400, "partyId must be a whole number between 0 and 255.");
+async function cast(body: Record<string, unknown>) {
+  const list = body.ballots;
+  if (!Array.isArray(list) || list.length !== 2) {
+    throw new HttpError(400, "Both the provincial and the national ballot must be submitted together.");
   }
 
-  // 1. Did OUR authority sign this token? (RSA: signature^e mod n must equal the hash of the token)
-  const { n, e } = rsaKey();
-  const signature = parseBigHex(body.signature, "signature");
-  const expected = await fullDomainHash(token, n);
-  if (modPow(signature, e, n) !== expected) {
-    throw new HttpError(403, "This ballot token was not signed by the election authority.");
-  }
-
-  // 2. Was the party choice made by whoever holds the token? (HMAC keyed with the token itself)
-  const hmacKey = await crypto.subtle.importKey(
-    "raw",
-    hexToBytes(token),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
-  const choiceIsAuthentic = await crypto.subtle.verify(
-    "HMAC",
-    hmacKey,
-    hexToBytes(voteSignature),
-    encoder.encode(`SAVOTE|v1|${partyId}`),
-  );
-  if (!choiceIsAuthentic) throw new HttpError(403, "The vote signature does not match the ballot token.");
-
-  // 3. Talk to the blockchain.
   const { provider, contract } = getChain();
+  if (!(await contract.electionOpen())) throw new HttpError(409, "The election is closed.");
+  const partyCount = Number(await contract.partyCount());
+  const db = getSupabase();
+
+  const votes: Array<[string, number, number, number]> = [];
+  const pendingComments: Array<Record<string, unknown>> = [];
+  const summary: Array<{ ballot: string; choice: number; round: number }> = [];
+  const seen = new Set<number>();
+  let municipalityLabel = "";
+
+  for (const item of list as Array<Record<string, unknown>>) {
+    const ballot = ballotIndex(item.ballot);
+    if (seen.has(ballot)) throw new HttpError(400, "Each ballot can only be submitted once.");
+    seen.add(ballot);
+
+    const token = String(item.token ?? "");
+    if (!/^0x[0-9a-fA-F]{64}$/.test(token)) throw new HttpError(400, "A ballot token is malformed.");
+
+    const municipality = findMunicipality(item.municipality);
+    if (municipalityLabel && municipalityLabel !== municipality.label) {
+      throw new HttpError(400, "Both ballots must be for the same municipality.");
+    }
+    municipalityLabel = municipality.label;
+
+    const choice = validateChoice(item.choice, partyCount);
+    const round = Number(await contract.currentRound(ballot, municipality.id));
+
+    // 1. Did OUR authority sign this token for THIS municipality, ballot and round?
+    const key = await getKeyRow(db, municipality.label, ballot, round, false);
+    const signature = parseBigHex(item.signature, "signature");
+    const genuine = await verifyTokenSignature(ballot, token, signature, BigInt("0x" + key.e), BigInt("0x" + key.n));
+    if (!genuine) {
+      throw new HttpError(403, "A ballot token was not signed by the election authority for your area.");
+    }
+
+    // 2. Was the choice made by whoever holds the token?
+    if (!(await verifyVoteSignature(token, ballot, choice, String(item.voteSignature ?? "")))) {
+      throw new HttpError(403, "A vote signature does not match its ballot token.");
+    }
+
+    // 3. Not already used?
+    if (await contract.tokenUsed(token)) throw new HttpError(409, "A ballot token has already been used to vote.");
+
+    votes.push([token, ballot, municipality.id, choice]);
+    summary.push({ ballot: BALLOT_NAMES[ballot], choice, round });
+
+    if (choice === CHOICE_NO_VOTE) {
+      const text = cleanComment(item.comment);
+      if (text) {
+        pendingComments.push({
+          ballot_type: ballot,
+          province: municipality.province,
+          municipality: municipality.label,
+          comment: text,
+        });
+      }
+    }
+  }
+
+  // Both ballots go to the blockchain in ONE transaction: either both count or neither does.
+  let receipt;
   try {
-    if (!(await contract.electionOpen())) throw new HttpError(409, "The election is closed.");
-
-    const partyCount = Number(await contract.partyCount());
-    if (partyId >= partyCount) throw new HttpError(422, "That party is not on the ballot.");
-
-    const status = Number(await contract.tokenStatus(token));
-    if (status === 2) throw new HttpError(409, "This ballot token has already been used to vote.");
-
     const overrides = await feeOverrides(provider);
-
-    // Status 1 means a previous attempt authorized the token but failed before voting, so we
-    // skip straight to casting. Status 0 means we still need to register the token.
-    if (status === 0) {
-      const authTx = await contract.authorizeVoterToken(token, overrides);
-      await authTx.wait(1);
-    }
-
-    // NOTE: one relayer wallet sends transactions one after another. For many simultaneous
-    // voters you would queue requests or rotate several relayer wallets to avoid nonce clashes.
-    const voteTx = await contract.castVote(token, partyId, overrides);
-    const receipt = await voteTx.wait(1);
-    if (!receipt || receipt.status !== 1) {
-      throw new HttpError(502, "The blockchain transaction did not succeed.");
-    }
-
-    return { txHash: receipt.hash, blockNumber: receipt.blockNumber, partyId };
+    const tx = await contract.castVotes(votes, overrides);
+    receipt = await tx.wait(1);
   } catch (err) {
-    if (err instanceof HttpError) throw err;
-    const message = (err as { shortMessage?: string; message?: string }).shortMessage ??
-      (err as Error).message;
+    const message = (err as { shortMessage?: string; message?: string }).shortMessage ?? (err as Error).message;
     console.error("Chain error:", message);
     throw new HttpError(502, `Blockchain rejected the request: ${message}`);
   }
+  if (!receipt || receipt.status !== 1) throw new HttpError(502, "The blockchain transaction did not succeed.");
+
+  // Protest comments are stored off-chain and wait for moderation. A failure here never undoes the vote.
+  if (pendingComments.length > 0) {
+    const saved = await db.from("protest_comments").insert(
+      pendingComments.map((c) => ({ ...c, tx_hash: receipt.hash })),
+    );
+    if (saved.error) console.error("Could not save protest comment:", saved.error.message);
+  }
+
+  return {
+    txHash: receipt.hash,
+    blockNumber: receipt.blockNumber,
+    municipality: municipalityLabel,
+    ballots: summary,
+  };
 }
 
 // ----------------------------------------------------------------------------- router
@@ -447,15 +380,10 @@ Deno.serve(async (req: Request) => {
   try {
     const path = new URL(req.url).pathname.replace(/\/+$/, "");
 
-    if (req.method === "GET" && path.endsWith("/public-key")) {
-      return reply(getPublicKey());
-    }
-    if (req.method === "POST" && path.endsWith("/issue-token")) {
-      return reply(await issueToken(await readJson(req)));
-    }
-    if (req.method === "POST" && path.endsWith("/cast-vote")) {
-      return reply(await castVote(await readJson(req)));
-    }
+    if (req.method === "GET" && path.endsWith("/health")) return reply({ ok: true, version: 2 });
+    if (req.method === "POST" && path.endsWith("/identify")) return reply(await identify(await readJson(req)));
+    if (req.method === "POST" && path.endsWith("/issue-tokens")) return reply(await issueTokens(await readJson(req)));
+    if (req.method === "POST" && path.endsWith("/cast")) return reply(await cast(await readJson(req)));
     throw new HttpError(404, "Unknown route.");
   } catch (err) {
     if (err instanceof HttpError) return reply({ error: err.message }, err.status);
