@@ -2,6 +2,8 @@
 # Live public results dashboard for the national and provincial ballots. Everything on it is rebuilt from the
 # public records of the voting contract on the blockchain (chain.py), except the moderated protest comments.
 import hashlib
+import importlib
+import inspect
 import json
 import os
 from datetime import datetime, timezone
@@ -19,8 +21,14 @@ import ui
 
 st.set_page_config(page_title="SA Live Election Results", page_icon="🗳️", layout="wide", initial_sidebar_state="collapsed")
 
-REFRESH_SECONDS = 5
-
+# A dashboard that has been running for a while keeps old copies of these files in memory. Reloading them on every
+# page run means a replaced file takes effect straight away, and the check below explains clearly if a file is outdated.
+for _module in (ui, tally, comments, mapwidget, report):
+    importlib.reload(_module)
+if "comments" not in inspect.signature(mapwidget.build_html).parameters:
+    st.error("The file dashboard\\mapwidget.py is an OLD version. Copy the newest mapwidget.py from the latest zip into the "
+             "dashboard folder (replace the old one), then restart the dashboard.")
+    st.stop()
 
 def get_setting(name, default=None):
     """Reads a setting from Streamlit secrets first, then from environment variables."""
@@ -39,7 +47,7 @@ def get_ledger(rpc_url, contract_address, start_block, history_url):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_comments(url, key):
-    return comments.fetch_approved(url, key)
+    return comments.fetch_with_status(url, key)
 
 
 def local_stamp():
@@ -71,6 +79,9 @@ explorer_url = get_setting("EXPLORER_URL", "https://sepolia.etherscan.io").rstri
 history_url = get_setting("HISTORY_API_URL", chain.DEFAULT_HISTORY_URL)
 supabase_url = get_setting("SUPABASE_URL")
 supabase_key = get_setting("SUPABASE_ANON_KEY")
+# How often the page re-reads the blockchain. Default 2 minutes; set REFRESH_SECONDS in the secrets to change it.
+APP_VERSION = "2.4"
+REFRESH_SECONDS = max(10, int(get_setting("REFRESH_SECONDS", "120")))
 # The audit ledger lists ballot tokens and transactions, so it is hidden by default.
 show_ledger = get_setting("SHOW_LEDGER", "false").strip().lower() == "true"
 
@@ -94,7 +105,6 @@ def live_view():
     try:
         latest_block = ledger.sync()
         live = ledger.live_values()
-        block_time = ledger.average_block_time(latest_block)
     except Exception as exc:
         st.error(f"Blockchain read failed (will retry automatically): {exc}")
         return
@@ -102,14 +112,12 @@ def live_view():
     slots = max(live["parties"], len(ui.PARTIES))
     state = tally.build(ledger.events, ledger.revotes, slots)
 
+    # top: voters and whether voting is open, then three headline numbers
     show(ui.banner(live["name"], state["voters"], live["open"]))
     show(ui.kpis([
-        ("Voters", ui.fmt_int(state["voters"])),
         ("Ballots counted", ui.fmt_int(state["ballots_counted"])),
         ("No vote (protest)", ui.fmt_int(state["protest"])),
         ("Spoilt ballots", ui.fmt_int(state["spoilt"])),
-        ("Avg block time", f"{block_time:.1f} s"),
-        ("Election status", "OPEN" if live["open"] else "CLOSED"),
     ]))
 
     # a gap means the free connection deleted old records and the explorer could not fill them in
@@ -125,18 +133,17 @@ def live_view():
         show(ui.status(False, f"The contract counted {ui.fmt_int(live['total'])} ballots but {ui.fmt_int(len(ledger.events))} records were read. "
                               "This is normal for a few seconds after a vote. If it stays, set DEPLOY_BLOCK to an earlier block."))
 
-    # downloadable PDF
+    # the interactive map, tables, seats and protest comments (comments sit under the map, and last on phones)
+    comment_list, comment_status = get_comments(supabase_url, supabase_key)
+    components.html(mapwidget.build_html(state, slots, comment_list, comment_status), height=1000, scrolling=False)
+
+    # then the PDF and the footer
+
     fingerprint = hashlib.sha1(json.dumps(tally.widget_payload(state), sort_keys=True).encode()).hexdigest()
     stamp = local_stamp()
     st.download_button("Download results (PDF)",
                        data=make_pdf(fingerprint, state, live["name"], bool(live["open"]), int(latest_block), contract_address, stamp),
                        file_name=f"election-results-{stamp[:10]}.pdf", mime="application/pdf", key="download_pdf")
-
-    # the interactive map, tables and seats
-    components.html(mapwidget.build_html(state, slots), height=1000, scrolling=False)
-
-    # protest comments (moderated)
-    show(ui.ticker(get_comments(supabase_url, supabase_key) or []))
 
     if show_ledger and ledger.events:
         with st.expander("Audit ledger (technical details)"):
@@ -149,7 +156,8 @@ def live_view():
                          hide_index=True, use_container_width=True,
                          column_config={"Transaction": st.column_config.LinkColumn("Transaction", display_text="View")})
 
-    show(ui.footer(f"Last updated {local_stamp()}  |  Latest block {ui.fmt_int(latest_block)}  |  Refreshes every {REFRESH_SECONDS} seconds"))
+    every = f"{REFRESH_SECONDS // 60} minute(s)" if REFRESH_SECONDS % 60 == 0 else f"{REFRESH_SECONDS} seconds"
+    show(ui.footer(f"Last updated {local_stamp()}  |  Latest block {ui.fmt_int(latest_block)}  |  Refreshes every {every}  |  Dashboard {APP_VERSION}"))
 
 
 live_view()

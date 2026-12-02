@@ -108,12 +108,104 @@ export function validateChoice(choice: unknown, partyCount: number): number {
   throw new HttpError(422, "That party is not on the ballot.");
 }
 
-/** Optional protest comment: trimmed, control characters removed, at most 280 characters. */
+/** Optional protest comment: trimmed, control characters removed, at most 500 characters (the word limit is checked separately). */
 export function cleanComment(input: unknown): string | null {
   if (input === undefined || input === null) return null;
   const text = String(input).replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
   if (text === "") return null;
-  return text.slice(0, 280);
+  return text.slice(0, 500);
+}
+
+// ---- Protest comment rules. KEEP IDENTICAL to voter-app/src/lib/commentRules.js (the voter app warns, this enforces).
+export const MAX_COMMENT_WORDS = 50;
+
+// Whole words that are not allowed (English, Afrikaans, and racial slurs). Each word may be stretched ("fuuuck"),
+// disguised ("f*ck", "sh1t", "f u c k") or given a common ending ("fucking", "bitches").
+const STEMS = ["fuck", "shit", "bitch", "bastard", "asshole", "arsehole", "arse", "cunt", "whore", "slut", "wank", "wanker",
+  "bollocks", "prick", "twat", "dick", "cock", "pussy", "motherfucker", "bullshit", "dickhead", "retard", "faggot", "piss",
+  "crap", "douche", "nigger", "nigga", "kaffir", "kaffer", "coolie", "hottentot",
+  "kak", "poes", "naai", "fok", "fokken", "fokkol", "hoer", "stront", "kont", "isifebe"];
+const ENDINGS = "s|es|ed|er|ers|ing|ings|y|ty|head|heads|face|hole|holes|wit|wits";
+// Roots that are clear even inside a longer word ("clusterfuck", "sonofabitch").
+const ROOTS = ["fuck", "bitch", "nigger", "kaffir"];
+const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i", "|": "i", "+": "t" };
+
+const rep = (word: string) => [...word].map((c) => c + "+").join("");
+const STEM_RE = new RegExp("^(?:" + STEMS.map(rep).join("|") + ")(?:" + ENDINGS + ")?$");
+const ASS_RE = /^(?:dumb|jack|smart|bad|lazy|fat)?a+s{2,}(?:es|hole|holes|wipe|hat|clown)?$/;
+const ROOT_RE = new RegExp(ROOTS.map(rep).join("|"));
+const WILD_WORDS = STEMS.concat(["ass"]).flatMap((s: string) => [s].concat(ENDINGS.split("|").map((e) => s + e)));
+
+function plain(text: unknown): string {
+  return String(text).toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function tokens(text: string, leet: boolean): string[] {
+  let t = plain(text);
+  if (leet) t = t.replace(/[013457@$!|+]/g, (c: string) => LEET[c]);
+  const raw = t.split(/[^a-z*]+/).filter(Boolean);
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => { if (run.length >= 3) out.push(run.join("")); else out.push(...run); run = []; };
+  for (const tok of raw) { if (tok.length === 1) run.push(tok); else { flush(); out.push(tok); } }   // "f u c k" becomes "fuck"
+  flush();
+  return out;
+}
+
+function badToken(tok: string): boolean {
+  if (tok.includes("*")) {                                   // "f*ck": a star stands for any one letter
+    const visible = tok.replace(/\*/g, "").length;
+    if (visible < 1 || (visible === 1 && tok.length - visible < 2)) return false;
+    const re = new RegExp("^" + tok.replace(/\*/g, "[a-z]") + "$");
+    return WILD_WORDS.some((w: string) => re.test(w));
+  }
+  return STEM_RE.test(tok) || ASS_RE.test(tok) || (tok.length >= 4 && ROOT_RE.test(tok));
+}
+
+/** True when the text contains foul language. */
+export function foulLanguage(text: unknown): boolean {
+  const s = String(text ?? "");
+  return [false, true].some((leet) => tokens(s, leet).some(badToken));
+}
+
+export function wordCount(text: unknown): number {
+  return String(text ?? "").trim().split(/\s+/).filter(Boolean).length;
+}
+
+/** Keeps at most n words (extra words are cut off). */
+export function limitWords(text: unknown, n = MAX_COMMENT_WORDS): string {
+  let count = 0;
+  let out = "";
+  for (const part of String(text ?? "").split(/(\s+)/)) {
+    if (part === "" || /^\s+$/.test(part)) { out += part; continue; }
+    count++;
+    if (count > n) return out.replace(/\s+$/, "");
+    out += part;
+  }
+  return out;
+}
+
+/** What is wrong with a comment, if anything: too many words, or foul language. */
+export function commentProblem(input: unknown): "too_long" | "foul" | null {
+  const text = cleanComment(input);
+  if (!text) return null;
+  if (wordCount(text) > MAX_COMMENT_WORDS) return "too_long";
+  if (foulLanguage(text)) return "foul";
+  return null;
+}
+
+/**
+ * Comments are published automatically, so anything that could identify a person must never be shown.
+ * Returns true when the text looks like it contains a phone or ID number, an email address, a link or a
+ * social media handle. Such comments are still saved, but marked "rejected" so they are never displayed.
+ */
+export function commentPrivacyRisk(text: string): boolean {
+  if (/\d[\d\s().\-]{5,}\d/.test(text)) return true; // 7 or more digits in a row (phone, ID number, account number)
+  if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) return true; // email address
+  if (/(https?:\/\/|www\.)/i.test(text)) return true; // link
+  if (/\b[a-z0-9-]+\.(com|co\.za|org|net|gov|za)\b/i.test(text)) return true; // bare web address
+  if (/(^|\s)@\w{3,}/.test(text)) return true; // @handle
+  return false;
 }
 
 // ----------------------------------------------------------------------------- blind signatures

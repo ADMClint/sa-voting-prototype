@@ -95,6 +95,7 @@ _CSS = """
 .iec-right {text-align: right;}
 .iec-right .big {font-size: 2.6rem; font-weight: 800; line-height: 1;}
 .iec-right .small {font-size: .75rem; letter-spacing: .14em; opacity: .9; margin-top: 4px;}
+.iec-state {margin-top: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: .78rem; font-weight: 800; letter-spacing: .12em; background: rgba(255,255,255,.16); border-radius: 999px; padding: 4px 12px;}
 .notice {background: #FFF4CC; color: #6B5300; font-size: .82rem; padding: 7px 14px; text-align: center; border-radius: 0 0 8px 8px; margin-bottom: 4px;}
 .kpis {display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 18px 0 12px;}
 .kpi {background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(15,40,70,.12); border-top: 4px solid __BLUE__;}
@@ -129,12 +130,14 @@ def css():
 def banner(election_name, voters, election_open=True):
     dot = "on" if election_open else "off"
     label = "LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS"
+    state = "VOTING OPEN" if election_open else "VOTING CLOSED"
     return _one_line(f"""
 <div class="iec-banner"><div class="iec-inner">
 <div class="iec-left"><div class="logo-tile"><span class="iec-img lg-iec" role="img" aria-label="IEC logo"></span></div>
 <div><div class="iec-title"><b>{html.escape(election_name)}</b> Results</div>
 <div class="iec-sub"><span class="live-dot {dot}"></span>{label}</div></div></div>
-<div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div></div>
+<div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div>
+<div class="iec-state"><span class="live-dot {dot}"></span>{state}</div></div>
 </div></div>
 <div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>
 """)
@@ -157,17 +160,3 @@ def heading(text):
 
 def footer(text):
     return f'<div class="foot">{html.escape(text)}</div>'
-
-
-def ticker(comments):
-    """Scrolling list of moderated protest comments. Only the province is shown, never the municipality."""
-    head = '<div class="panel"><div class="panel-h">What voters who chose "no vote" are saying</div>'
-    note = '<div class="panel-sub">Every comment is read by a moderator before it appears. Hover to pause.</div></div>'
-    if not comments:
-        return _one_line(head + '<div class="cm-text" style="padding:10px 0;color:#6B7C8D">No comments have been approved yet.</div>' + note)
-    ballot = {0: "Provincial ballot", 1: "National ballot"}
-    items = "".join(
-        f'<div class="cm"><span class="cm-meta">{html.escape(str(c.get("province", "")))} | {ballot.get(c.get("ballot_type"), "")}</span>'
-        f'<div class="cm-text">{html.escape(str(c.get("comment", "")))}</div></div>' for c in comments)
-    duration = max(20, 6 * len(comments))
-    return _one_line(head + f'<div class="ticker" style="--dur:{duration}s"><div class="ticker-track">{items}{items}</div></div>' + note)

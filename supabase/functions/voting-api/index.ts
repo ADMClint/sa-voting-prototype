@@ -23,6 +23,8 @@ import {
   BALLOT_NAMES,
   CHOICE_NO_VOTE,
   cleanComment,
+  commentPrivacyRisk,
+  commentProblem,
   decryptHex,
   encryptHex,
   generateRsaKey,
@@ -288,6 +290,15 @@ async function cast(body: Record<string, unknown>) {
   const partyCount = Number(await contract.partyCount());
   const db = getSupabase();
 
+  // Comments are checked BEFORE anything is recorded, so a rejected comment never costs the voter their ballot:
+  // the app keeps the voter's tokens and lets them edit the comment and submit again.
+  for (const item of list as Array<Record<string, unknown>>) {
+    if (Number(item.choice) !== CHOICE_NO_VOTE) continue;
+    const problem = commentProblem(item.comment);
+    if (problem === "foul") throw new HttpError(400, "Foul language is not allowed in comments. Please change your comment and try again.");
+    if (problem === "too_long") throw new HttpError(400, "Please keep your comment to 50 words or fewer and try again.");
+  }
+
   const votes: Array<[string, number, number, number]> = [];
   const pendingComments: Array<Record<string, unknown>> = [];
   const summary: Array<{ ballot: string; choice: number; round: number }> = [];
@@ -356,10 +367,16 @@ async function cast(body: Record<string, unknown>) {
   }
   if (!receipt || receipt.status !== 1) throw new HttpError(502, "The blockchain transaction did not succeed.");
 
-  // Protest comments are stored off-chain and wait for moderation. A failure here never undoes the vote.
+  // Protest comments are stored off-chain and shown on the dashboard automatically, with the province only.
+  // Comments that look like they identify someone (numbers, emails, links) are saved as "rejected" and never shown.
+  // A failure here never undoes the vote.
   if (pendingComments.length > 0) {
     const saved = await db.from("protest_comments").insert(
-      pendingComments.map((c) => ({ ...c, tx_hash: receipt.hash })),
+      pendingComments.map((c) => ({
+        ...c,
+        tx_hash: receipt.hash,
+        status: commentPrivacyRisk(String(c.comment)) ? "rejected" : "approved",
+      })),
     );
     if (saved.error) console.error("Could not save protest comment:", saved.error.message);
   }
