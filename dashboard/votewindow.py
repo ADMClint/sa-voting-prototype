@@ -1,8 +1,9 @@
 # dashboard/votewindow.py
-# Voting hours on the dashboard: reads the server's open/closed status and draws the live countdown strip.
-# The strip is a small web page (plain HTML and JavaScript) shown in a frame under the banner. It asks the server for
-# the status itself and ticks every second, so the countdown keeps moving between the dashboard's slower refreshes.
-# When voting opens or closes it also switches the banner's green/red light, so nothing waits for the next refresh.
+# Voting hours on the dashboard: reads the server's open/closed status for the banner's green/red light and countdown.
+# There is NO extra bar: the countdown sits inside the existing "VOTING OPEN / VOTING CLOSED" pill in the blue banner.
+# A small script (it rides inside the map frame) asks the server for the status itself and ticks every second, so the
+# countdown keeps moving between the dashboard's slower refreshes. When voting opens or closes it switches the banner's
+# flashing light (green to red) and the words by itself, so nothing waits for the next refresh.
 import json
 import sys
 
@@ -35,17 +36,45 @@ def effective(contract_open, status):
     return is_open, final
 
 
-_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-html,body{margin:0;background:transparent;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-#strip{margin:10px 0 0;border-radius:10px;padding:10px 14px;text-align:center;color:#fff;background:#64748B}
-#strip b{display:block;font-size:.95rem;letter-spacing:.06em}
-#strip span{display:block;font-size:.95rem;font-weight:600;margin-top:2px}
-.open{background:#2E7D32}.closing{background:#C62828}.closed{background:#334155}.opening{background:#F9A825;color:#1F2937}
-@media (prefers-reduced-motion:no-preference){.closing{animation:pulse 1.4s infinite}}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.78}}
-</style></head><body><div id="strip" role="status"><b>Checking the voting hours</b></div>
-<script>
+def _clock(total):
+    s = max(0, int(total))
+    d, h, m, x = s // 86400, s % 86400 // 3600, s % 3600 // 60, s % 60
+    if d > 0:
+        return f"{d}d {h:02d}:{m:02d}:{x:02d}"
+    if h > 0:
+        return f"{h}:{m:02d}:{x:02d}"
+    return f"{m:02d}:{x:02d}"
+
+
+def describe(status, contract_open=True):
+    """(text, tone) for the countdown line under the banner pill, worked out the same way as the script below.
+    tone is "", "closing" (red, last minutes before closing) or "opening" (amber, last minutes before opening)."""
+    if not contract_open:
+        return "", ""
+    if not status:
+        return "", ""
+    left = None
+    nxt = status.get("nextChangeAt")
+    if nxt is not None:
+        left = max(0, (nxt - status.get("serverTime", nxt)) / 1000.0)
+    warn = left is not None and status.get("warnSeconds", 0) > 0 and left <= status["warnSeconds"]
+    if status.get("state") == "open":
+        if left is None:
+            return "", ""
+        if warn:
+            return f"Voting is about to close in {_clock(left)}", "closing"
+        return f"Closes in {_clock(left)}", ""
+    if status.get("final"):
+        return "Voting has ended", ""
+    if left is None:
+        return "", ""
+    if warn:
+        return f"Voting will be opened in {_clock(left)}. Please have your identity document ready.", "opening"
+    return f"Opens in {_clock(left)}", ""
+
+
+_SCRIPT = r"""
+(function () {
 const API = __API__, CONTRACT_OPEN = __OPEN__;
 let snap = null, loading = false;
 const two = n => String(n).padStart(2, "0");
@@ -53,36 +82,34 @@ function clock(total) { const s = Math.max(0, Math.floor(total)), d = Math.floor
   return d > 0 ? `${d}d ${two(h)}:${two(m)}:${two(x)}` : h > 0 ? `${h}:${two(m)}:${two(x)}` : `${two(m)}:${two(x)}`; }
 async function load() { if (!API || loading) return; loading = true;
   try { const t0 = Date.now(), r = await fetch(API + "/status", {cache: "no-store"}); if (!r.ok) throw 0; const d = await r.json(), t1 = Date.now();
-    snap = {d, offset: d.serverTime - Math.round((t0 + t1) / 2)}; } catch (e) { /* keep the last known status */ } finally { loading = false; } }
-function syncBanner(open, final) { try { const doc = window.parent.document;
+    if (d && d.state) snap = {d, offset: d.serverTime - Math.round((t0 + t1) / 2)}; } catch (e) { /* keep the last known status */ } finally { loading = false; } }
+function paint(open, final, text, tone) { try { const doc = window.parent.document;
   doc.querySelectorAll('[data-live="dot"]').forEach(el => { el.classList.toggle("on", open); el.classList.toggle("off", !open); });
   const st = doc.querySelector('[data-live="state"]'); if (st) st.textContent = open ? "VOTING OPEN" : "VOTING CLOSED";
   const sub = doc.querySelector('[data-live="sub"]'); if (sub) sub.textContent = open ? "LIVE RESULTS" : (final ? "VOTING CLOSED - FINAL RESULTS" : "VOTING CLOSED - RESULTS SO FAR");
+  const c = doc.querySelector('[data-live="count"]'); if (c) { c.textContent = text; c.className = "iec-count" + (tone ? " " + tone : ""); }
  } catch (e) { /* the banner sits outside this frame; if it cannot be reached, the next refresh fixes it */ } }
-function fit() { try { const f = window.frameElement; if (!f) return; const h = Math.ceil(document.body.getBoundingClientRect().height) + 12; f.style.height = h + "px"; f.setAttribute("height", h + "px"); } catch (e) {} }
 function draw() {
-  const el = document.getElementById("strip"); let cls = "closed", title = "", text = "", flipped = false;
-  if (!CONTRACT_OPEN) { title = "VOTING CLOSED"; text = "The election has been closed. Final results."; syncBanner(false, true); }
-  else if (!snap) { cls = ""; title = "Checking the voting hours"; }
-  else {
-    const d = snap.d, now = Date.now() + snap.offset; let state = d.state, left = null, warn = null, next = d.nextChange;
-    if (d.nextChangeAt !== null && d.nextChangeAt !== undefined) { const ms = d.nextChangeAt - now;
-      if (ms <= 0) { state = d.state === "open" ? "closed" : "open"; next = null; flipped = true; }
-      else { left = Math.ceil(ms / 1000); if (d.warnSeconds > 0 && ms <= d.warnSeconds * 1000) warn = d.state === "open" ? "closing" : "opening"; } }
-    if (state === "open") { cls = warn === "closing" ? "closing" : "open";
-      title = warn === "closing" ? "WARNING: VOTING IS ABOUT TO CLOSE" : "VOTING IS OPEN";
-      text = left !== null ? (warn === "closing" ? `Voting closes in ${clock(left)}` : `Closes in ${clock(left)}`) : ""; }
-    else { cls = warn === "opening" ? "opening" : "closed"; title = "VOTING IS CLOSED";
-      text = d.final ? "Voting has ended. Final results." : warn === "opening" ? `Voting will be opened in ${clock(left)}. Please have your identity document ready.` : (left !== null && next === "opens" ? `Voting opens in ${clock(left)}` : ""); }
-    syncBanner(state === "open", Boolean(d.final));
-    if (flipped) load();
-  }
-  el.className = cls; el.innerHTML = `<b>${title}</b>` + (text ? `<span>${text}</span>` : ""); fit();
+  if (!CONTRACT_OPEN) { paint(false, true, "", ""); return; }
+  if (!snap) return;
+  const d = snap.d, now = Date.now() + snap.offset; let state = d.state, left = null, warn = false, next = d.nextChange, flipped = false;
+  if (d.nextChangeAt !== null && d.nextChangeAt !== undefined) { const ms = d.nextChangeAt - now;
+    if (ms <= 0) { state = d.state === "open" ? "closed" : "open"; next = null; flipped = true; }
+    else { left = Math.ceil(ms / 1000); warn = d.warnSeconds > 0 && ms <= d.warnSeconds * 1000; } }
+  let text = "", tone = "";
+  if (state === "open") { if (left !== null) { text = warn ? `Voting is about to close in ${clock(left)}` : `Closes in ${clock(left)}`; tone = warn ? "closing" : ""; } }
+  else if (d.final) { text = "Voting has ended"; }
+  else if (left !== null && next === "opens") { text = warn ? `Voting will be opened in ${clock(left)}. Please have your identity document ready.` : `Opens in ${clock(left)}`; tone = warn ? "opening" : ""; }
+  paint(state === "open", Boolean(d.final), text, tone);
+  if (flipped) load();
 }
-load().then(draw); setInterval(load, 20000); setInterval(draw, 1000); draw();
-</script></body></html>"""
+load().then(draw); setInterval(load, 20000); setInterval(draw, 1000);
+})();
+"""
 
 
-def strip_html(supabase_url, contract_open):
-    """The countdown strip as one HTML string, for streamlit's components.html."""
-    return _PAGE.replace("__API__", json.dumps(api_base(supabase_url))).replace("__OPEN__", "true" if contract_open else "false")
+def ticker_script(supabase_url, contract_open):
+    """JavaScript (no page, no visible bar) that keeps the banner's light, words and countdown live."""
+    if not supabase_url:
+        return ""
+    return _SCRIPT.replace("__API__", json.dumps(api_base(supabase_url))).replace("__OPEN__", "true" if contract_open else "false")

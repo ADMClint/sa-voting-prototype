@@ -95,6 +95,10 @@ _CSS = """
 .iec-right {text-align: right;}
 .iec-right .big {font-size: 2.6rem; font-weight: 800; line-height: 1;}
 .iec-right .small {font-size: .75rem; letter-spacing: .14em; opacity: .9; margin-top: 4px;}
+.iec-count {margin-top: 6px; font-size: .8rem; font-weight: 700; min-height: 1.3em;}
+.iec-count.closing {display: inline-block; background: #C62828; border-radius: 8px; padding: 3px 10px; animation: flicker 1.5s infinite;}
+.iec-count.opening {display: inline-block; background: #F9A825; color: #1F2937; border-radius: 8px; padding: 3px 10px; max-width: 22rem;}
+@media (prefers-reduced-motion: reduce) {.iec-count.closing {animation: none;}}
 .iec-state {margin-top: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: .78rem; font-weight: 800; letter-spacing: .12em; background: rgba(255,255,255,.16); border-radius: 999px; padding: 4px 12px;}
 .notice {background: #FFF4CC; color: #6B5300; font-size: .82rem; padding: 7px 14px; text-align: center; border-radius: 0 0 8px 8px; margin-bottom: 4px;}
 .kpis {display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 18px 0 12px;}
@@ -129,7 +133,7 @@ def css():
     return _one_line(base.replace("</style>", logo_css() + "\n</style>"))
 
 
-def banner(election_name, voters, election_open=True, final=True):
+def banner(election_name, voters, election_open=True, final=True, count_text="", count_tone=""):
     dot = "on" if election_open else "off"
     label = "LIVE RESULTS" if election_open else ("VOTING CLOSED - FINAL RESULTS" if final else "VOTING CLOSED - RESULTS SO FAR")
     state = "VOTING OPEN" if election_open else "VOTING CLOSED"
@@ -139,7 +143,8 @@ def banner(election_name, voters, election_open=True, final=True):
 <div><div class="iec-title"><b>{html.escape(election_name)}</b> Results</div>
 <div class="iec-sub"><span class="live-dot {dot}" data-live="dot"></span><span data-live="sub">{label}</span></div></div></div>
 <div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div>
-<div class="iec-state"><span class="live-dot {dot}" data-live="dot"></span><span data-live="state">{state}</span></div></div>
+<div class="iec-state"><span class="live-dot {dot}" data-live="dot"></span><span data-live="state">{state}</span></div>
+<div class="iec-count{" " + count_tone if count_tone else ""}" data-live="count">{html.escape(count_text)}</div></div>
 </div></div>
 <div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>
 """)

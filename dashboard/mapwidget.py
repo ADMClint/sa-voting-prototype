@@ -285,10 +285,13 @@ def comments_card(comments, status="ok"):
     return head + f'<div class="ticker" style="--dur:{duration}s"><div class="ticker-track">{items}{items}</div></div>' + note
 
 
-def build_html(state, party_slots=None, comments=None, comment_status="ok", fraud=None):
+def build_html(state, party_slots=None, comments=None, comment_status="ok", fraud=None, ticker=""):
     """The complete map page for the current results, as one HTML string."""
     slots = party_slots or state["party_slots"]
     data = {"map": tally.areas(), "parties": ui.party_list(slots), "payload": tally.widget_payload(state, fraud)}
     blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
-    return (_PAGE.replace("__BLUE__", ui.IEC_BLUE).replace("__LOGOS__", ui.logo_css())
+    page = (_PAGE.replace("__BLUE__", ui.IEC_BLUE).replace("__LOGOS__", ui.logo_css())
             .replace("__COMMENTS__", comments_card(comments or [], comment_status)).replace("__DATA__", blob))
+    if ticker:  # the voting-hours script (keeps the banner's light and countdown live); it draws nothing itself
+        page = page.replace("</body>", "<script>" + ticker.replace("</", "<\\/") + "</script></body>")
+    return page

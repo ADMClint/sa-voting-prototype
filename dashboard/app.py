@@ -130,10 +130,9 @@ def live_view():
     fraud_rows, fraud_status = get_fraud_counts(supabase_url, supabase_key)
     fraud_info = fraud.summarise(fraud_rows, fraud_status)
 
-    # top: voters and whether voting is open, the live countdown strip, then the headline numbers
-    show(ui.banner(live["name"], state["voters"], is_open, is_final))
-    if supabase_url:
-        components.html(votewindow.strip_html(supabase_url, bool(live["open"])), height=70)
+    # top: voters, the open/closed light with its countdown, then the headline numbers
+    count_text, count_tone = votewindow.describe(hours, bool(live["open"]))
+    show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, count_tone))
     by = state["by_ballot"]
     split = lambda key: f"Provincial {ui.fmt_int(by[0][key])} | National {ui.fmt_int(by[1][key])}"
     if fraud_info["ok"]:
@@ -163,7 +162,7 @@ def live_view():
 
     # the interactive map, tables, seats and protest comments (comments sit under the map, and last on phones)
     comment_list, comment_status = get_comments(supabase_url, supabase_key)
-    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info), height=1000, scrolling=False)
+    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info, votewindow.ticker_script(supabase_url, bool(live["open"]))), height=1000, scrolling=False)
 
     # then the PDF and the footer
 
