@@ -101,6 +101,8 @@ _CSS = """
 .kpi {background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(15,40,70,.12); border-top: 4px solid __BLUE__;}
 .kpi .label {font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: #5B6B7C; font-weight: 700;}
 .kpi .value {font-size: 1.8rem; font-weight: 800; color: #0F2F4F; margin-top: 4px;}
+.kpi .sub {font-size: .72rem; color: #5B6B7C; margin-top: 2px;}
+.kpi.alert {border-top-color: #C62828;} .kpi.alert .value {color: #C62828;}
 .status {border-radius: 8px; padding: 9px 14px; font-size: .88rem; margin-bottom: 14px;}
 .status.ok {background: #E3F5E8; color: #14532D;}
 .status.warn {background: #FFF1D6; color: #7A4A00;}
@@ -127,27 +129,33 @@ def css():
     return _one_line(base.replace("</style>", logo_css() + "\n</style>"))
 
 
-def banner(election_name, voters, election_open=True):
+def banner(election_name, voters, election_open=True, final=True):
     dot = "on" if election_open else "off"
-    label = "LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS"
+    label = "LIVE RESULTS" if election_open else ("VOTING CLOSED - FINAL RESULTS" if final else "VOTING CLOSED - RESULTS SO FAR")
     state = "VOTING OPEN" if election_open else "VOTING CLOSED"
     return _one_line(f"""
 <div class="iec-banner"><div class="iec-inner">
 <div class="iec-left"><div class="logo-tile"><span class="iec-img lg-iec" role="img" aria-label="IEC logo"></span></div>
 <div><div class="iec-title"><b>{html.escape(election_name)}</b> Results</div>
-<div class="iec-sub"><span class="live-dot {dot}"></span>{label}</div></div></div>
+<div class="iec-sub"><span class="live-dot {dot}" data-live="dot"></span><span data-live="sub">{label}</span></div></div></div>
 <div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div>
-<div class="iec-state"><span class="live-dot {dot}"></span>{state}</div></div>
+<div class="iec-state"><span class="live-dot {dot}" data-live="dot"></span><span data-live="state">{state}</span></div></div>
 </div></div>
 <div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>
 """)
 
 
 def kpis(items):
-    cards = "".join(
-        f'<div class="kpi"><div class="label">{html.escape(label)}</div><div class="value">{html.escape(str(value))}</div></div>'
-        for label, value in items)
-    return f'<div class="kpis">{cards}</div>'
+    """items: (label, value) or (label, value, sub_text) or (label, value, sub_text, "alert") for a red card."""
+    cards = []
+    for item in items:
+        label, value = item[0], item[1]
+        sub = item[2] if len(item) > 2 and item[2] else ""
+        tone = " alert" if len(item) > 3 and item[3] == "alert" else ""
+        sub_html = f'<div class="sub">{html.escape(str(sub))}</div>' if sub else ""
+        cards.append(f'<div class="kpi{tone}"><div class="label">{html.escape(label)}</div>'
+                     f'<div class="value">{html.escape(str(value))}</div>{sub_html}</div>')
+    return f'<div class="kpis">{"".join(cards)}</div>'
 
 
 def status(ok, text):

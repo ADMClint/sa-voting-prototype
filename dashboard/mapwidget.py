@@ -47,6 +47,8 @@ svg{width:100%;height:auto;max-height:640px;display:block;background:#F6F9FC;bor
 .pl{font-size:15px;font-weight:700;fill:#0F2F4F;paint-order:stroke;stroke:#fff;stroke-width:3px;pointer-events:none;text-anchor:middle;opacity:.85}
 .ml{font-weight:600;fill:#0F2F4F;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round;pointer-events:none;text-anchor:middle;dominant-baseline:middle}
 .ml.cur{font-weight:800;fill:#005A96}
+.fb{pointer-events:none}.fb circle{fill:#C62828;stroke:#fff;stroke-width:2}.fb text{fill:#fff;font-weight:800;font-size:14px;text-anchor:middle;dominant-baseline:central}
+.stat.alert b{color:#C62828}
 #tip{position:absolute;pointer-events:none;background:#0F2F4F;color:#fff;border-radius:8px;padding:7px 10px;font-size:.82rem;line-height:1.35;max-width:230px;display:none;z-index:5;box-shadow:0 2px 8px rgba(0,0,0,.3)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:10px;font-size:.78rem;color:var(--mute)}
 .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
@@ -96,7 +98,7 @@ __LOGOS__
  <div class="card" id="mapcard">
   <div class="toolbar"><button id="back" disabled>&larr; Back</button><div class="search"><input id="q" type="search" placeholder="Search a municipality" autocomplete="off" aria-label="Search a municipality"><div id="sr"></div></div></div>
   <div class="chips" id="chips"></div>
-  <div class="mapbox"><svg id="map" viewBox="0 0 1000 877" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Map of South Africa by municipality"><g id="areas"></g><g id="plines"></g><g id="labels"></g><g id="mlabels"></g></svg><div id="tip"></div></div>
+  <div class="mapbox"><svg id="map" viewBox="0 0 1000 877" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Map of South Africa by municipality"><g id="areas"></g><g id="plines"></g><g id="labels"></g><g id="fraud"></g><g id="mlabels"></g></svg><div id="tip"></div></div>
   <div class="legend" id="legend"></div><div class="hint" id="hint"></div></div>
  <div class="card" id="panel"></div>
  <div class="card" id="comments">__COMMENTS__</div>
@@ -134,7 +136,16 @@ function seatsFor(level, id) {
 const levelNow = () => S.muni !== null ? ["muni", S.muni] : S.prov !== null ? ["prov", S.prov] : ["nat", 0];
 
 // ---------- map
-const svg = document.getElementById("map"), gA = document.getElementById("areas"), gP = document.getElementById("plines"), gL = document.getElementById("labels"), gM = document.getElementById("mlabels"), tip = document.getElementById("tip");
+const svg = document.getElementById("map"), gA = document.getElementById("areas"), gP = document.getElementById("plines"), gL = document.getElementById("labels"), gM = document.getElementById("mlabels"), gF = document.getElementById("fraud"), tip = document.getElementById("tip");
+const F = R.fraud && R.fraud.ok ? R.fraud : null;            // attempted-fraud counts per province (provincial ballot map only)
+const fraudTotal = () => F ? F.total.reduce((a, b) => a + b, 0) : 0;
+function drawFraud() {                                       // red badge with the number of attempts, on each province
+  gF.innerHTML = ""; if (!F || S.b !== 0) return;
+  M.provinces.forEach((p, i) => { const n = F.total[i]; if (!n || (S.prov !== null && S.prov !== i)) return;
+    const g = document.createElementNS(NS, "g"); g.setAttribute("class", "fb");
+    const c = document.createElementNS(NS, "circle"); c.setAttribute("cx", (p.b[0] + p.b[2]) / 2); c.setAttribute("cy", (p.b[1] + p.b[3]) / 2 + 26); c.setAttribute("r", n > 99 ? 17 : 14);
+    const t = document.createElementNS(NS, "text"); t.setAttribute("x", (p.b[0] + p.b[2]) / 2); t.setAttribute("y", (p.b[1] + p.b[3]) / 2 + 26); t.textContent = n;
+    g.appendChild(c); g.appendChild(t); gF.appendChild(g); }); }
 const paths = M.areas.map(a => { const p = document.createElementNS(NS, "path"); p.setAttribute("d", a.d); p.setAttribute("fill-rule", "evenodd"); p.setAttribute("class", "a"); p.dataset.i = a.i; gA.appendChild(p); return p; });
 const plines = M.plines.map(x => { const p = document.createElementNS(NS, "path"); p.setAttribute("d", x.d); p.setAttribute("class", "pline"); gP.appendChild(p); return p; });
 M.provinces.forEach(p => { const t = document.createElementNS(NS, "text"); t.setAttribute("class", "pl"); t.setAttribute("x", (p.b[0] + p.b[2]) / 2); t.setAttribute("y", (p.b[1] + p.b[3]) / 2); t.textContent = p.n; gL.appendChild(t); });
@@ -161,7 +172,9 @@ function paint() {
   gL.style.display = S.prov === null ? "" : "none";
   const led = {}; M.areas.forEach((a, i) => { const li = leader(row("muni", i)); if (li >= 0) led[li] = (led[li] || 0) + 1; });
   const keys = Object.keys(led).sort((a, b) => led[b] - led[a]);
-  document.getElementById("legend").innerHTML = keys.map(k => `<span><i style="background:${P[k].color}"></i>${esc(P[k].short)}</span>`).join("") + `<span><i style="background:#D9E2EC"></i>No result</span>`;
+  document.getElementById("legend").innerHTML = keys.map(k => `<span><i style="background:${P[k].color}"></i>${esc(P[k].short)}</span>`).join("") + `<span><i style="background:#D9E2EC"></i>No result</span>`
+    + (F && S.b === 0 && fraudTotal() > 0 ? `<span><i style="background:#C62828;border-radius:50%"></i>Attempted fraud (number flagged in that province)</span>` : "");
+  drawFraud();
   document.getElementById("hint").textContent = S.prov === null ? "Colour = party with the most votes in each municipality. Hover or tap a municipality, then click to open its province." : "Click a municipality for its results. Use Back or the province buttons to move around.";
   document.getElementById("back").disabled = S.prov === null && S.muni === null;
   document.querySelectorAll(".chip").forEach(c => c.setAttribute("aria-pressed", String((c.dataset.p === "all" && S.prov === null) || (c.dataset.p !== "all" && +c.dataset.p === S.prov))));
@@ -177,7 +190,10 @@ function panel() {
   const title = lv === "nat" ? "South Africa" : lv === "prov" ? provName : M.areas[id].n;
   const turnout = g.test > 0 ? (Math.min(100, cast / g.test * 100)).toFixed(1) + "%" : "n/a";
   let h = `<div class="crumbs">${crumbs}</div><h2>${esc(title)}</h2><div class="sub">${S.b === 0 ? "Provincial ballot" : "National ballot"}</div>`;
-  h += `<div class="stats"><div class="stat"><b>${fmt(cast)}</b><span>Ballots cast</span></div><div class="stat"><b>${turnout}</b><span>Turnout (test voters)</span></div><div class="stat"><b>${fmt(g.test)}</b><span>Test voters registered</span></div></div>`;
+  const fr = F && S.b === 0 && lv !== "muni" ? (lv === "nat" ? {n: fraudTotal(), d: F.deceased.reduce((a, b) => a + b, 0), f: F.foreign.reduce((a, b) => a + b, 0)} : {n: F.total[id], d: F.deceased[id], f: F.foreign[id]}) : null;
+  h += `<div class="stats"><div class="stat"><b>${fmt(cast)}</b><span>Ballots cast</span></div><div class="stat"><b>${turnout}</b><span>Turnout (test voters)</span></div><div class="stat"><b>${fmt(g.test)}</b><span>Test voters registered</span></div>${fr ? `<div class="stat alert"><b>${fmt(fr.n)}</b><span>Attempted fraud</span></div>` : ""}</div>`;
+  if (fr) h += `<div class="sub">Attempted fraud (deceased or foreign-national ID presented): ${fmt(fr.d)} deceased, ${fmt(fr.f)} foreign national. Flagged for IEC review, not proven.</div>`;
+  else if (F && S.b === 0 && lv === "muni") h += `<div class="sub">Attempted fraud is counted per province only. ${esc(M.provinces[S.prov].n)}: ${fmt(F.total[S.prov])}.</div>`;
   h += `<div class="sub">IEC 2026 registered voters in this area: ${fmt(g.real)}</div>`;
   if (v === 0) h += `<div class="empty">No party votes have been counted here yet.</div>`;
   const order = P.map((p, i) => i).sort((a, b) => r[b] - r[a] || a - b);
@@ -190,15 +206,17 @@ function panel() {
   if (showSeats) h += `<div class="sub" style="margin-top:6px">${sl.label}: ${sl.total}. Quota and largest remainder method.</div>`;
   const pc = x => cast ? (x / cast * 100).toFixed(1) + "%" : "0%";
   const dnv = g.test > 0 ? Math.max(0, g.test - cast) : null;
-  h += `<div class="other"><div><b>${fmt(sp)}</b>Spoilt ballots (${pc(sp)})</div><div><b>${fmt(pr)}</b>No vote, in protest (${pc(pr)})</div>${dnv !== null ? `<div><b>${fmt(dnv)}</b>Did not vote</div>` : ""}</div>`;
-  h += `<div class="sub" style="margin-top:8px">Spoilt and protest ballots are shown separately. They are not party votes and never add to any party.</div>`;
+  const dnvPct = dnv !== null ? (dnv / g.test * 100).toFixed(1) + "%" : "";
+  h += `<div class="other"><div><b>${fmt(sp)}</b>Spoilt ballots (${pc(sp)})</div><div><b>${fmt(pr)}</b>No vote, in protest (${pc(pr)})</div>${dnv !== null ? `<div><b>${fmt(dnv)}</b>Did not vote (${dnvPct})</div>` : ""}</div>`;
+  h += `<div class="sub" style="margin-top:8px">Spoilt and protest ballots are shown separately. They are not party votes and never add to any party. Spoilt and protest percentages are shares of the ballots cast on THIS ballot; "did not vote" is a share of the test voters registered here.</div>`;
+  h += `<div class="sub">These figures are for this ballot only (${S.b === 0 ? "provincial" : "national"}). The headline cards at the top of the page add the provincial and national ballots together and show the split.</div>`;
   const sa = B().setAside; if (sa) h += `<div class="sub">${fmt(sa)} earlier ballot(s) set aside by an official re-vote.</div>`;
   document.getElementById("panel").innerHTML = h;
 }
 
 // ---------- tooltip, hover highlight, clicks
 function tipFor(i, nationalLevel) { const a = M.areas[i], r = row("muni", i), li = leader(r), v = valid(r);
-  return `<b>${esc(a.n)}</b><br>${esc(M.provinces[a.p].n)} (${esc(a.c)})<br>` + (li >= 0 ? `${esc(P[li].short)}: ${fmt(r[li])} votes (${(r[li] / v * 100).toFixed(0)}%)` : "No votes yet") + (nationalLevel ? `<br><i>Click to open ${esc(M.provinces[a.p].n)}</i>` : ""); }
+  return `<b>${esc(a.n)}</b><br>${esc(M.provinces[a.p].n)} (${esc(a.c)})<br>` + (li >= 0 ? `${esc(P[li].short)}: ${fmt(r[li])} votes (${(r[li] / v * 100).toFixed(0)}%)` : "No votes yet") + (F && S.b === 0 && F.total[a.p] ? `<br><span style="color:#FFB4AB">Attempted fraud in ${esc(M.provinces[a.p].n)}: ${F.total[a.p]}</span>` : "") + (nationalLevel ? `<br><i>Click to open ${esc(M.provinces[a.p].n)}</i>` : ""); }
 function showTip(i, x, y) { const box = tip.parentElement.getBoundingClientRect(); tip.innerHTML = tipFor(i, S.prov === null || M.areas[i].p !== S.prov); tip.style.display = "block";
   tip.style.left = Math.min(box.width - 240, Math.max(4, x - box.left + 12)) + "px"; tip.style.top = Math.max(4, y - box.top + 12) + "px"; }
 function hotProvince(p) { plines.forEach((l, i) => l.classList.toggle("hot", p === i && S.prov === null)); }
@@ -259,7 +277,7 @@ def comments_card(comments, status="ok"):
         return head + '<div class="cm-none">Comments could not be loaded just now. Trying again automatically.</div>'
     if not comments:
         return head + '<div class="cm-none">No comments yet.</div>' + note
-    ballot = {0: "Provincial ballot", 1: "National ballot"}
+    ballot = {0: "Provincial ballot", 1: "National ballot", 2: "Both ballots"}
     items = "".join(
         f'<div class="cm"><span class="cm-meta">{_html.escape(str(c.get("province", "")))} | {ballot.get(c.get("ballot_type"), "")}</span>'
         f'<div class="cm-text">{_html.escape(str(c.get("comment", "")))}</div></div>' for c in comments)
@@ -267,10 +285,10 @@ def comments_card(comments, status="ok"):
     return head + f'<div class="ticker" style="--dur:{duration}s"><div class="ticker-track">{items}{items}</div></div>' + note
 
 
-def build_html(state, party_slots=None, comments=None, comment_status="ok"):
+def build_html(state, party_slots=None, comments=None, comment_status="ok", fraud=None):
     """The complete map page for the current results, as one HTML string."""
     slots = party_slots or state["party_slots"]
-    data = {"map": tally.areas(), "parties": ui.party_list(slots), "payload": tally.widget_payload(state)}
+    data = {"map": tally.areas(), "parties": ui.party_list(slots), "payload": tally.widget_payload(state, fraud)}
     blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     return (_PAGE.replace("__BLUE__", ui.IEC_BLUE).replace("__LOGOS__", ui.logo_css())
             .replace("__COMMENTS__", comments_card(comments or [], comment_status)).replace("__DATA__", blob))

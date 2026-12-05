@@ -107,13 +107,19 @@ def build(events, revotes, party_slots):
         "protest": ballots[0]["nat"][n + 1] + ballots[1]["nat"][n + 1],
         "spoilt": ballots[0]["nat"][n] + ballots[1]["nat"][n],
         "set_aside": ballots[0]["set_aside"] + ballots[1]["set_aside"],
+        # the same numbers per ballot, so the headline cards can show exactly how they add up
+        "by_ballot": {b: {"cast": cast(ballots[b]["nat"]), "spoilt": ballots[b]["nat"][n], "protest": ballots[b]["nat"][n + 1]}
+                      for b in (BALLOT_PROVINCIAL, BALLOT_NATIONAL)},
     }
 
 
-def widget_payload(state):
-    """Compact numbers for the browser map: arrays only, no geometry."""
+def widget_payload(state, fraud=None):
+    """Compact numbers for the browser map: arrays only, no geometry. `fraud` = fraud.summarise(...) or None."""
     out = {"slots": state["party_slots"], "seatsNat": state["seats_nat"], "seatsProv": state["seats_prov"],
            "provSeatTotals": PROVINCIAL_SEATS, "natSeatTotal": NATIONAL_SEATS, "ballots": {}}
+    if fraud and fraud.get("ok"):
+        out["fraud"] = {"ok": True, "total": fraud["by_province"], "deceased": fraud["deceased_by_province"],
+                        "foreign": fraud["foreign_by_province"]}
     for b in (0, 1):
         t = state["ballots"][b]
         out["ballots"][str(b)] = {"nat": t["nat"], "prov": t["prov"],

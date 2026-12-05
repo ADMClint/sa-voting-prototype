@@ -1,4 +1,4 @@
-# dashboard/app.py  (VERSION 2)
+# dashboard/app.py  (VERSION 3)
 # Live public results dashboard for the national and provincial ballots. Everything on it is rebuilt from the
 # public records of the voting contract on the blockchain (chain.py), except the moderated protest comments.
 import hashlib
@@ -14,18 +14,20 @@ import streamlit.components.v1 as components
 
 import chain
 import comments
+import fraud
 import mapwidget
 import report
 import tally
 import ui
+import votewindow
 
 st.set_page_config(page_title="SA Live Election Results", page_icon="🗳️", layout="wide", initial_sidebar_state="collapsed")
 
 # A dashboard that has been running for a while keeps old copies of these files in memory. Reloading them on every
 # page run means a replaced file takes effect straight away, and the check below explains clearly if a file is outdated.
-for _module in (ui, tally, comments, mapwidget, report):
+for _module in (ui, tally, comments, fraud, votewindow, mapwidget, report):
     importlib.reload(_module)
-if "comments" not in inspect.signature(mapwidget.build_html).parameters:
+if "fraud" not in inspect.signature(mapwidget.build_html).parameters:
     st.error("The file dashboard\\mapwidget.py is an OLD version. Copy the newest mapwidget.py from the latest zip into the "
              "dashboard folder (replace the old one), then restart the dashboard.")
     st.stop()
@@ -48,6 +50,16 @@ def get_ledger(rpc_url, contract_address, start_block, history_url):
 @st.cache_data(ttl=30, show_spinner=False)
 def get_comments(url, key):
     return comments.fetch_with_status(url, key)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def get_fraud_counts(url, key):
+    return fraud.fetch_counts(url, key)
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def get_voting_status(url):
+    return votewindow.fetch_status(url)
 
 
 def local_stamp():
@@ -80,7 +92,7 @@ history_url = get_setting("HISTORY_API_URL", chain.DEFAULT_HISTORY_URL)
 supabase_url = get_setting("SUPABASE_URL")
 supabase_key = get_setting("SUPABASE_ANON_KEY")
 # How often the page re-reads the blockchain. Default 2 minutes; set REFRESH_SECONDS in the secrets to change it.
-APP_VERSION = "2.4"
+APP_VERSION = "3.0"
 REFRESH_SECONDS = max(10, int(get_setting("REFRESH_SECONDS", "120")))
 # The audit ledger lists ballot tokens and transactions, so it is hidden by default.
 show_ledger = get_setting("SHOW_LEDGER", "false").strip().lower() == "true"
@@ -112,12 +124,28 @@ def live_view():
     slots = max(live["parties"], len(ui.PARTIES))
     state = tally.build(ledger.events, ledger.revotes, slots)
 
-    # top: voters and whether voting is open, then three headline numbers
-    show(ui.banner(live["name"], state["voters"], live["open"]))
+    # voting hours: the contract must be open AND the scheduled hours must allow voting
+    hours = get_voting_status(supabase_url)
+    is_open, is_final = votewindow.effective(live["open"], hours)
+    fraud_rows, fraud_status = get_fraud_counts(supabase_url, supabase_key)
+    fraud_info = fraud.summarise(fraud_rows, fraud_status)
+
+    # top: voters and whether voting is open, the live countdown strip, then the headline numbers
+    show(ui.banner(live["name"], state["voters"], is_open, is_final))
+    if supabase_url:
+        components.html(votewindow.strip_html(supabase_url, bool(live["open"])), height=70)
+    by = state["by_ballot"]
+    split = lambda key: f"Provincial {ui.fmt_int(by[0][key])} | National {ui.fmt_int(by[1][key])}"
+    if fraud_info["ok"]:
+        fraud_card = ("Attempted fraud", ui.fmt_int(fraud_info["total"]),
+                      f"Deceased {ui.fmt_int(fraud_info['deceased'])} | Foreign national {ui.fmt_int(fraud_info['foreign'])}", "alert")
+    else:
+        fraud_card = ("Attempted fraud", "n/a", "Not available right now", "alert")
     show(ui.kpis([
-        ("Ballots counted", ui.fmt_int(state["ballots_counted"])),
-        ("No vote (protest)", ui.fmt_int(state["protest"])),
-        ("Spoilt ballots", ui.fmt_int(state["spoilt"])),
+        ("Ballots counted", ui.fmt_int(state["ballots_counted"]), split("cast")),
+        ("No vote (protest)", ui.fmt_int(state["protest"]), split("protest")),
+        ("Spoilt ballots", ui.fmt_int(state["spoilt"]), split("spoilt")),
+        fraud_card,
     ]))
 
     # a gap means the free connection deleted old records and the explorer could not fill them in
@@ -135,14 +163,14 @@ def live_view():
 
     # the interactive map, tables, seats and protest comments (comments sit under the map, and last on phones)
     comment_list, comment_status = get_comments(supabase_url, supabase_key)
-    components.html(mapwidget.build_html(state, slots, comment_list, comment_status), height=1000, scrolling=False)
+    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info), height=1000, scrolling=False)
 
     # then the PDF and the footer
 
     fingerprint = hashlib.sha1(json.dumps(tally.widget_payload(state), sort_keys=True).encode()).hexdigest()
     stamp = local_stamp()
     st.download_button("Download results (PDF)",
-                       data=make_pdf(fingerprint, state, live["name"], bool(live["open"]), int(latest_block), contract_address, stamp),
+                       data=make_pdf(fingerprint, state, live["name"], bool(is_open), int(latest_block), contract_address, stamp),
                        file_name=f"election-results-{stamp[:10]}.pdf", mime="application/pdf", key="download_pdf")
 
     if show_ledger and ledger.events:
