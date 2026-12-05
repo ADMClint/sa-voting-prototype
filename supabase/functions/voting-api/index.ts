@@ -2,7 +2,10 @@
 //
 // NOTE: Supabase Edge Functions run on Deno (TypeScript), not Node.js.
 //
-// Three routes (the voter's two ballots, provincial then national, travel together):
+// VERSION 3 adds: voting hours (open/closed, enforced here on the server), attempted-fraud recording,
+// GET /status (public countdown data), GET /ping (keeps the free database awake) and POST /fraud-address.
+//
+// Routes (the voter's two ballots, provincial then national, travel together):
 //   POST /voting-api/identify       ID + face check. Returns the voter's area and the signing keys for it.
 //   POST /voting-api/issue-tokens   Blind-signs one token per ballot (one set per voter per round).
 //   POST /voting-api/cast           Verifies both tokens, then writes BOTH ballots in ONE blockchain transaction.
@@ -39,6 +42,8 @@ import {
   verifyVoteSignature,
 } from "./lib.ts";
 import { MUNICIPALITIES } from "./geography.ts";
+import { computeVotingStatus, mayFinish, mayStart, publicStatus } from "./votingwindow.ts";
+import type { VotingConfig, VotingStatus } from "./votingwindow.ts";
 
 // ----------------------------------------------------------------------------- HTTP helpers
 
@@ -51,7 +56,7 @@ const CORS_HEADERS: Record<string, string> = {
 function reply(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
 
@@ -164,6 +169,100 @@ function findMunicipality(label: unknown) {
   return municipality;
 }
 
+// ----------------------------------------------------------------------------- voting hours
+
+/** Reads the voting-hours row and works out open/closed using the SERVER clock. */
+async function getVotingStatus(db: Db): Promise<VotingStatus> {
+  const found = await db.from("voting_config")
+    .select("mode, open_at, close_at, cycle_start, open_minutes, closed_minutes, warn_minutes, grace_minutes")
+    .eq("id", 1).maybeSingle();
+  if (found.error || !found.data) {
+    console.error("voting_config problem:", found.error?.message ?? "no row");
+    throw new HttpError(500, "Voting hours are not set up yet. The administrator must run v3_1_install.sql.");
+  }
+  return computeVotingStatus(found.data as VotingConfig, Date.now());
+}
+
+function closedMessage(status: VotingStatus): string {
+  if (status.final) return "Voting has closed. No more votes can be cast.";
+  if (status.nextChange === "opens") return "Voting is closed right now. Please come back when voting opens.";
+  return "Voting is closed right now.";
+}
+
+// ----------------------------------------------------------------------------- attempted fraud
+
+/** A station name from the voting-station link (?station=...). Letters, digits, space, dash and underscore only. */
+function cleanStation(value: unknown): string {
+  const text = String(value ?? "").replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 40);
+  return text || "Test station 1";
+}
+
+/**
+ * Someone presented an ID that the voters' roll marks as DECEASED or FOREIGN NATIONAL.
+ * We keep a private record (ID, station, time, photo) for the IEC to follow up, and refuse the vote.
+ * This is a FLAG for review, not a finding of guilt: the roll can be wrong, and numbers get mistyped.
+ */
+async function recordFraudAttempt(
+  db: Db,
+  person: { id_number: string; full_name: string | null; province: string; municipality: string; voter_status: string },
+  body: Record<string, unknown>,
+): Promise<never> {
+  const category = person.voter_status === "deceased" ? "deceased" : "foreign_national";
+  const station = cleanStation(body.station);
+
+  // The picture from the face scan (a JPEG, sent as base64). Saved in a PRIVATE storage bucket.
+  let photoPath: string | null = null;
+  const image = String(body.faceImage ?? "").replace(/^data:image\/\w+;base64,/, "");
+  if (image.length > 1000 && image.length < 600_000) {
+    try {
+      const bytes = Uint8Array.from(atob(image), (c) => c.charCodeAt(0));
+      const day = new Date().toISOString().slice(0, 10);
+      const path = `${day}/${person.id_number}_${Date.now()}.jpg`;
+      const uploaded = await db.storage.from("fraud-evidence").upload(path, bytes, { contentType: "image/jpeg" });
+      if (uploaded.error) console.error("Could not save the fraud photo:", uploaded.error.message);
+      else photoPath = path;
+    } catch (err) {
+      console.error("Could not read the fraud photo:", (err as Error).message);
+    }
+  }
+
+  const saved = await db.from("fraud_attempts").insert({
+    id_number: person.id_number,
+    full_name: person.full_name,
+    category,
+    province: person.province ?? "Unknown",
+    municipality: person.municipality ?? "Unknown",
+    station,
+    photo_path: photoPath,
+  }).select("id").single();
+
+  const message = "This ID number cannot be used to vote. The attempt has been recorded and reported to the IEC for review.";
+  if (saved.error || !saved.data) {
+    console.error("Could not save the fraud attempt:", saved.error?.message);
+    throw new HttpError(403, message, { fraud: true, category });
+  }
+  const reportToken = await signSession(secret("SESSION_SECRET"), {
+    fraudCase: saved.data.id,
+    exp: Date.now() + 15 * 60 * 1000,
+  });
+  throw new HttpError(403, message, { fraud: true, category, caseRef: saved.data.id, reportToken });
+}
+
+/** The person types a current address on the "attempt recorded" screen; we attach it to the record. */
+async function fraudAddress(body: Record<string, unknown>) {
+  const session = await verifySession(secret("SESSION_SECRET"), body.reportToken);
+  if (typeof session.fraudCase !== "number") throw new HttpError(401, "This request is not valid.");
+  // eslint-disable-next-line no-control-regex
+  const address = String(body.address ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+  if (address.length < 5) throw new HttpError(400, "Please enter your full current address.");
+  if (address.length > 300) throw new HttpError(400, "That address is too long. Please keep it under 300 characters.");
+  const db = getSupabase();
+  const updated = await db.from("fraud_attempts")
+    .update({ address, address_at: new Date().toISOString() }).eq("id", session.fraudCase);
+  if (updated.error) throw new HttpError(500, `Could not save the address: ${updated.error.message}`);
+  return { ok: true };
+}
+
 // ----------------------------------------------------------------------------- route: identify
 
 async function identify(body: Record<string, unknown>) {
@@ -174,13 +273,19 @@ async function identify(body: Record<string, unknown>) {
   const idCheck = validateSouthAfricanId(idNumber);
   if (!idCheck.valid) throw new HttpError(422, idCheck.reason ?? "Invalid ID number.");
 
-  // 2. In the (mock) Home Affairs registry, with an area?
+  // 1b. Is voting open? (the server's clock decides; people can only START a vote while it is open)
   const db = getSupabase();
+  const hours = await getVotingStatus(db);
+  if (!mayStart(hours)) throw new HttpError(409, closedMessage(hours), { votingClosed: true });
+
+  // 2. In the (mock) Home Affairs registry, with an area?
   const lookup = await db.from("mock_registry")
-    .select("id_number, full_name, province, municipality").eq("id_number", idNumber).maybeSingle();
+    .select("id_number, full_name, province, municipality, voter_status").eq("id_number", idNumber).maybeSingle();
   if (lookup.error) throw new HttpError(500, `Registry lookup failed: ${lookup.error.message}`);
   const person = lookup.data;
   if (!person) throw new HttpError(404, "This ID number was not found in the Home Affairs registry.");
+  // 2b. Deceased or foreign-national ID: refuse, and keep a private record (photo, station, time) for the IEC.
+  if (person.voter_status && person.voter_status !== "active") await recordFraudAttempt(db, person, body);
   if (!person.municipality) {
     throw new HttpError(422, "This registration has no municipality. Please use one of the version 2 test voters.");
   }
@@ -212,6 +317,7 @@ async function identify(body: Record<string, unknown>) {
     id: idNumber,
     muni: municipality.label,
     rounds,
+    iat: Date.now(),
     exp: Date.now() + 20 * 60 * 1000,
   });
 
@@ -239,6 +345,11 @@ async function issueTokens(body: Record<string, unknown>) {
   const blinded = body.blinded as Record<string, unknown> | undefined;
   const blindedValues = [parseBigHex(blinded?.provincial, "provincial"), parseBigHex(blinded?.national, "national")];
 
+  // Voting hours: this person already passed the ID check, so they may finish while open or in the grace period.
+  const db = getSupabase();
+  const hours = await getVotingStatus(db);
+  if (!mayFinish(hours)) throw new HttpError(409, closedMessage(hours), { votingClosed: true });
+
   // The area must not have moved to a new round (a re-vote) since the voter was identified.
   const { contract } = getChain();
   for (const ballot of [0, 1]) {
@@ -248,7 +359,6 @@ async function issueTokens(body: Record<string, unknown>) {
   }
 
   // Claim BOTH ballots in one database statement. If this voter already has them, nothing is written.
-  const db = getSupabase();
   const claim = await db.from("token_issuance").insert([
     { id_number: idNumber, ballot_type: 0, round: rounds[0] },
     { id_number: idNumber, ballot_type: 1, round: rounds[1] },
@@ -285,10 +395,13 @@ async function cast(body: Record<string, unknown>) {
     throw new HttpError(400, "Both the provincial and the national ballot must be submitted together.");
   }
 
+  const db = getSupabase();
+  const hours = await getVotingStatus(db);
+  if (!mayFinish(hours)) throw new HttpError(409, closedMessage(hours), { votingClosed: true });
+
   const { provider, contract } = getChain();
   if (!(await contract.electionOpen())) throw new HttpError(409, "The election is closed.");
   const partyCount = Number(await contract.partyCount());
-  const db = getSupabase();
 
   // Comments are checked BEFORE anything is recorded, so a rejected comment never costs the voter their ballot:
   // the app keeps the voter's tokens and lets them edit the comment and submit again.
@@ -354,6 +467,11 @@ async function cast(body: Record<string, unknown>) {
     }
   }
 
+  // One protest comment for a protest on BOTH ballots is stored once and labelled "both ballots" (2).
+  if (votes.length === 2 && votes.every((v) => v[3] === CHOICE_NO_VOTE) && pendingComments.length === 1) {
+    pendingComments[0].ballot_type = 2;
+  }
+
   // Both ballots go to the blockchain in ONE transaction: either both count or neither does.
   let receipt;
   try {
@@ -397,13 +515,21 @@ Deno.serve(async (req: Request) => {
   try {
     const path = new URL(req.url).pathname.replace(/\/+$/, "");
 
-    if (req.method === "GET" && path.endsWith("/health")) return reply({ ok: true, version: 2 });
+    if (req.method === "GET" && path.endsWith("/health")) return reply({ ok: true, version: 3 });
+    // /ping touches the database on purpose, so the free Supabase project sees real activity and is not paused.
+    if (req.method === "GET" && path.endsWith("/ping")) {
+      const hours = await getVotingStatus(getSupabase());
+      return reply({ ok: true, state: hours.state, serverTime: hours.serverTime });
+    }
+    // /status is public: the voter app and the dashboard use it for the countdown and the open/closed light.
+    if (req.method === "GET" && path.endsWith("/status")) return reply(publicStatus(await getVotingStatus(getSupabase())));
+    if (req.method === "POST" && path.endsWith("/fraud-address")) return reply(await fraudAddress(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/identify")) return reply(await identify(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/issue-tokens")) return reply(await issueTokens(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/cast")) return reply(await cast(await readJson(req)));
     throw new HttpError(404, "Unknown route.");
   } catch (err) {
-    if (err instanceof HttpError) return reply({ error: err.message }, err.status);
+    if (err instanceof HttpError) return reply({ error: err.message, ...(err.data ?? {}) }, err.status);
     console.error(err);
     return reply({ error: "Unexpected server error. Check the Edge Function logs." }, 500);
   }

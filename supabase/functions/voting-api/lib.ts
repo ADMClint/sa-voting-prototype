@@ -12,9 +12,12 @@
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Extra fields sent to the app together with the error message (used for the fraud screen). */
+  data: Record<string, unknown> | undefined;
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
