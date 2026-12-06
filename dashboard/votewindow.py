@@ -47,12 +47,12 @@ def _clock(total):
 
 
 def describe(status, contract_open=True):
-    """(text, tone) for the countdown line under the banner pill, worked out the same way as the script below.
-    tone is "", "closing" (red, last minutes before closing) or "opening" (amber, last minutes before opening)."""
-    if not contract_open:
-        return "", ""
-    if not status:
-        return "", ""
+    """(count_text, warn) for the banner, worked out the same way as the script below.
+    count_text: the short line under the pill ("Closes in 12:00", "Opens in 25:00").
+    warn: None, or (kind, sentence_one, sentence_two) for the full-width message in the last minutes before a change.
+    kind is "closing" (red) or "opening" (amber)."""
+    if not contract_open or not status:
+        return "", None
     left = None
     nxt = status.get("nextChangeAt")
     if nxt is not None:
@@ -60,17 +60,19 @@ def describe(status, contract_open=True):
     warn = left is not None and status.get("warnSeconds", 0) > 0 and left <= status["warnSeconds"]
     if status.get("state") == "open":
         if left is None:
-            return "", ""
+            return "", None
+        text = f"Closes in {_clock(left)}"
         if warn:
-            return f"Voting is about to close in {_clock(left)}", "closing"
-        return f"Closes in {_clock(left)}", ""
+            return text, ("closing", f"Voting is about to close in {_clock(left)}.", "Please finish your vote.")
+        return text, None
     if status.get("final"):
-        return "Voting has ended", ""
+        return "Voting has ended", None
     if left is None:
-        return "", ""
+        return "", None
+    text = f"Opens in {_clock(left)}"
     if warn:
-        return f"Voting will be opened in {_clock(left)}. Please have your identity document ready.", "opening"
-    return f"Opens in {_clock(left)}", ""
+        return text, ("opening", f"Voting will be opened in {_clock(left)}.", "Please have your identity document ready.")
+    return text, None
 
 
 _SCRIPT = r"""
@@ -83,24 +85,27 @@ function clock(total) { const s = Math.max(0, Math.floor(total)), d = Math.floor
 async function load() { if (!API || loading) return; loading = true;
   try { const t0 = Date.now(), r = await fetch(API + "/status", {cache: "no-store"}); if (!r.ok) throw 0; const d = await r.json(), t1 = Date.now();
     if (d && d.state) snap = {d, offset: d.serverTime - Math.round((t0 + t1) / 2)}; } catch (e) { /* keep the last known status */ } finally { loading = false; } }
-function paint(open, final, text, tone) { try { const doc = window.parent.document;
+function paint(open, final, count, warn) { try { const doc = window.parent.document;
   doc.querySelectorAll('[data-live="dot"]').forEach(el => { el.classList.toggle("on", open); el.classList.toggle("off", !open); });
   const st = doc.querySelector('[data-live="state"]'); if (st) st.textContent = open ? "VOTING OPEN" : "VOTING CLOSED";
-  const sub = doc.querySelector('[data-live="sub"]'); if (sub) sub.textContent = open ? "LIVE RESULTS" : (final ? "VOTING CLOSED - FINAL RESULTS" : "VOTING CLOSED - RESULTS SO FAR");
-  const c = doc.querySelector('[data-live="count"]'); if (c) { c.textContent = text; c.className = "iec-count" + (tone ? " " + tone : ""); }
+  const sub = doc.querySelector('[data-live="sub"]'); if (sub) sub.textContent = open ? "LIVE RESULTS" : "VOTING CLOSED - FINAL RESULTS";
+  const c = doc.querySelector('[data-live="count"]'); if (c) { c.textContent = count; c.className = "iec-count"; }
+  const w = doc.querySelector('[data-live="warn"]');
+  if (w) { w.className = "iec-warn" + (warn ? " " + warn.kind : ""); w.textContent = "";
+    if (warn) [warn.one, warn.two].forEach(t => { const sp = doc.createElement("span"); sp.textContent = t; w.appendChild(sp); w.appendChild(doc.createTextNode(" ")); }); }
  } catch (e) { /* the banner sits outside this frame; if it cannot be reached, the next refresh fixes it */ } }
 function draw() {
-  if (!CONTRACT_OPEN) { paint(false, true, "", ""); return; }
+  if (!CONTRACT_OPEN) { paint(false, true, "", null); return; }
   if (!snap) return;
   const d = snap.d, now = Date.now() + snap.offset; let state = d.state, left = null, warn = false, next = d.nextChange, flipped = false;
   if (d.nextChangeAt !== null && d.nextChangeAt !== undefined) { const ms = d.nextChangeAt - now;
     if (ms <= 0) { state = d.state === "open" ? "closed" : "open"; next = null; flipped = true; }
     else { left = Math.ceil(ms / 1000); warn = d.warnSeconds > 0 && ms <= d.warnSeconds * 1000; } }
-  let text = "", tone = "";
-  if (state === "open") { if (left !== null) { text = warn ? `Voting is about to close in ${clock(left)}` : `Closes in ${clock(left)}`; tone = warn ? "closing" : ""; } }
-  else if (d.final) { text = "Voting has ended"; }
-  else if (left !== null && next === "opens") { text = warn ? `Voting will be opened in ${clock(left)}. Please have your identity document ready.` : `Opens in ${clock(left)}`; tone = warn ? "opening" : ""; }
-  paint(state === "open", Boolean(d.final), text, tone);
+  let count = "", w = null;
+  if (state === "open") { if (left !== null) { count = `Closes in ${clock(left)}`; if (warn) w = {kind: "closing", one: `Voting is about to close in ${clock(left)}.`, two: "Please finish your vote."}; } }
+  else if (d.final) { count = "Voting has ended"; }
+  else if (left !== null && next === "opens") { count = `Opens in ${clock(left)}`; if (warn) w = {kind: "opening", one: `Voting will be opened in ${clock(left)}.`, two: "Please have your identity document ready."}; }
+  paint(state === "open", Boolean(d.final), count, w);
   if (flipped) load();
 }
 load().then(draw); setInterval(load, 20000); setInterval(draw, 1000);

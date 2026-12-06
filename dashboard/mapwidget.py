@@ -17,6 +17,7 @@ button{font:inherit;cursor:pointer}
 .tab{flex:1;padding:11px 8px;border-radius:10px;border:2px solid var(--line);background:#fff;font-weight:700;color:var(--mute)}
 .tab[aria-pressed=true]{border-color:var(--blue);color:#fff;background:var(--blue)}
 .grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);grid-template-areas:"map panel" "cm panel";grid-template-rows:auto 1fr;gap:14px;align-items:start}
+#panel,#comments{align-self:stretch}#comments{display:flex;flex-direction:column}
 .grid>*{min-width:0}
 #mapcard{grid-area:map}#panel{grid-area:panel}#comments{grid-area:cm}
 @media (max-width:820px){.grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"map" "panel" "cm";grid-template-rows:auto}}
@@ -75,7 +76,7 @@ tr.zero td{opacity:.45}
 .other b{display:block;font-size:1.05rem}
 .empty{padding:14px;text-align:center;color:var(--mute);background:#F6F9FC;border-radius:8px;margin-bottom:8px;font-size:.9rem}
 .cm-h{font-size:1.05rem;font-weight:800;color:var(--blue);border-bottom:2px solid var(--line);padding-bottom:8px;margin-bottom:8px}
-.ticker{height:190px;overflow:hidden;position:relative}
+.ticker{flex:1 1 auto;min-height:190px;overflow:hidden;position:relative}
 .ticker-track{animation:scrollup var(--dur,40s) linear infinite}
 .ticker:hover .ticker-track{animation-play-state:paused}
 @keyframes scrollup{from{transform:translateY(0)}to{transform:translateY(-50%)}}

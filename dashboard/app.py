@@ -131,8 +131,8 @@ def live_view():
     fraud_info = fraud.summarise(fraud_rows, fraud_status)
 
     # top: voters, the open/closed light with its countdown, then the headline numbers
-    count_text, count_tone = votewindow.describe(hours, bool(live["open"]))
-    show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, count_tone))
+    count_text, warn_message = votewindow.describe(hours, bool(live["open"]))
+    show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, warn_message))
     by = state["by_ballot"]
     split = lambda key: f"Provincial {ui.fmt_int(by[0][key])} | National {ui.fmt_int(by[1][key])}"
     if fraud_info["ok"]:
@@ -153,10 +153,9 @@ def live_view():
                               f"{ui.fmt_int(ledger.gap[0])} to {ui.fmt_int(ledger.gap[1] - 1)} may be missing below. The block explorer history could not be reached. "
                               "It retries automatically."))
 
-    # integrity check: the contract counts every ballot itself, and we count the public records
-    if len(ledger.events) == live["total"]:
-        show(ui.status(True, f"Integrity check passed: {ui.fmt_int(len(ledger.events))} public vote records match the contract's own ballot counter."))
-    else:
+    # integrity check: the contract counts every ballot itself, and we count the public records.
+    # When it passes nothing is shown (hidden on purpose). A mismatch is still reported, because that needs attention.
+    if len(ledger.events) != live["total"]:
         show(ui.status(False, f"The contract counted {ui.fmt_int(live['total'])} ballots but {ui.fmt_int(len(ledger.events))} records were read. "
                               "This is normal for a few seconds after a vote. If it stays, set DEPLOY_BLOCK to an earlier block."))
 

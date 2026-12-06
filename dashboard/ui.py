@@ -92,14 +92,18 @@ _CSS = """
   38% {opacity: .35; box-shadow: 0 0 2px 0 currentColor;} 46% {opacity: 1; box-shadow: 0 0 9px 2px currentColor;}
   68% {opacity: .55; box-shadow: 0 0 3px 0 currentColor;}}
 @media (prefers-reduced-motion: reduce) {.live-dot.on, .live-dot.off {animation: none;}}
-.iec-right {text-align: right;}
+.iec-right {display: flex; flex-direction: column; align-items: flex-end; text-align: right; margin-left: auto;}
 .iec-right .big {font-size: 2.6rem; font-weight: 800; line-height: 1;}
 .iec-right .small {font-size: .75rem; letter-spacing: .14em; opacity: .9; margin-top: 4px;}
 .iec-count {margin-top: 6px; font-size: .8rem; font-weight: 700; min-height: 1.3em;}
-.iec-count.closing {display: inline-block; background: #C62828; border-radius: 8px; padding: 3px 10px; animation: flicker 1.5s infinite;}
-.iec-count.opening {display: inline-block; background: #F9A825; color: #1F2937; border-radius: 8px; padding: 3px 10px; max-width: 22rem;}
-@media (prefers-reduced-motion: reduce) {.iec-count.closing {animation: none;}}
-.iec-state {margin-top: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: .78rem; font-weight: 800; letter-spacing: .12em; background: rgba(255,255,255,.16); border-radius: 999px; padding: 4px 12px;}
+.iec-warn {display: none; box-sizing: border-box; flex: 0 0 100%; text-align: center; border-radius: 10px; padding: 8px 14px; font-weight: 700; font-size: .95rem;}
+.iec-warn span {white-space: nowrap;}
+.iec-warn.closing {display: block; background: #C62828; color: #fff; animation: softpulse 1.6s infinite;}
+@keyframes softpulse {0%, 100% {opacity: 1;} 50% {opacity: .82;}}
+.iec-warn.opening {display: block; background: #F9A825; color: #1F2937;}
+@media (max-width: 700px) {.iec-warn span {display: block; white-space: normal;}}
+@media (prefers-reduced-motion: reduce) {.iec-warn.closing {animation: none;}}
+.iec-state {margin-top: 8px; display: flex; width: fit-content; align-items: center; gap: 8px; font-size: .78rem; font-weight: 800; letter-spacing: .12em; background: rgba(255,255,255,.16); border-radius: 999px; padding: 4px 12px;}
 .notice {background: #FFF4CC; color: #6B5300; font-size: .82rem; padding: 7px 14px; text-align: center; border-radius: 0 0 8px 8px; margin-bottom: 4px;}
 .kpis {display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 18px 0 12px;}
 .kpi {background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(15,40,70,.12); border-top: 4px solid __BLUE__;}
@@ -122,7 +126,7 @@ _CSS = """
 .cm-meta {display: block; font-size: .72rem; color: #6B7C8D; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 2px;}
 .cm-text {color: #0F2F4F; font-size: .95rem;}
 .foot {text-align: center; color: #6B7C8D; font-size: .78rem; margin-top: 22px;}
-@media (max-width: 800px) {.iec-title {font-size: 1.25rem;} .iec-right {text-align: left;}}
+@media (max-width: 800px) {.iec-title {font-size: 1.25rem;} .iec-right {text-align: left; align-items: flex-start; margin-left: 0;}}
 </style>
 """
 
@@ -133,9 +137,12 @@ def css():
     return _one_line(base.replace("</style>", logo_css() + "\n</style>"))
 
 
-def banner(election_name, voters, election_open=True, final=True, count_text="", count_tone=""):
+def banner(election_name, voters, election_open=True, final=True, count_text="", warn=None):
     dot = "on" if election_open else "off"
-    label = "LIVE RESULTS" if election_open else ("VOTING CLOSED - FINAL RESULTS" if final else "VOTING CLOSED - RESULTS SO FAR")
+    label = "LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS"
+    # warn = None, or (kind, sentence_one, sentence_two) with kind "closing" or "opening": a full-width centred message row
+    warn_class = f" {warn[0]}" if warn else ""
+    warn_html = f"<span>{html.escape(warn[1])}</span> <span>{html.escape(warn[2])}</span>" if warn else ""
     state = "VOTING OPEN" if election_open else "VOTING CLOSED"
     return _one_line(f"""
 <div class="iec-banner"><div class="iec-inner">
@@ -144,7 +151,8 @@ def banner(election_name, voters, election_open=True, final=True, count_text="",
 <div class="iec-sub"><span class="live-dot {dot}" data-live="dot"></span><span data-live="sub">{label}</span></div></div></div>
 <div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div>
 <div class="iec-state"><span class="live-dot {dot}" data-live="dot"></span><span data-live="state">{state}</span></div>
-<div class="iec-count{" " + count_tone if count_tone else ""}" data-live="count">{html.escape(count_text)}</div></div>
+<div class="iec-count" data-live="count">{html.escape(count_text)}</div></div>
+<div class="iec-warn{warn_class}" data-live="warn">{warn_html}</div>
 </div></div>
 <div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>
 """)
