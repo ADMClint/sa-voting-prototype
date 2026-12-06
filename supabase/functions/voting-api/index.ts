@@ -43,7 +43,7 @@ import {
 } from "./lib.ts";
 import { MUNICIPALITIES } from "./geography.ts";
 import { computeVotingStatus, mayFinish, mayStart, publicStatus } from "./votingwindow.ts";
-import type { VotingConfig, VotingStatus } from "./votingwindow.ts";
+import type { VotingConfig, VotingStatus, VotingWindow } from "./votingwindow.ts";
 
 // ----------------------------------------------------------------------------- HTTP helpers
 
@@ -180,11 +180,22 @@ async function getVotingStatus(db: Db): Promise<VotingStatus> {
     console.error("voting_config problem:", found.error?.message ?? "no row");
     throw new HttpError(500, "Voting hours are not set up yet. The administrator must run v3_1_install.sql.");
   }
-  return computeVotingStatus(found.data as VotingConfig, Date.now());
+  const config = found.data as VotingConfig;
+  let windows: VotingWindow[] = [];
+  if (config.mode === "windows") {
+    const listed = await db.from("voting_windows").select("kind, open_at, close_at").order("open_at");
+    if (listed.error) {
+      console.error("voting_windows problem:", listed.error.message);
+      throw new HttpError(500, "Voting windows are not set up yet. The administrator must run v3_3_special_votes.sql.");
+    }
+    windows = (listed.data ?? []) as VotingWindow[];
+  }
+  return computeVotingStatus(config, Date.now(), windows);
 }
 
 function closedMessage(status: VotingStatus): string {
   if (status.final) return "Voting has closed. No more votes can be cast.";
+  if (status.started && status.nextChange === "opens") return "Voting is paused right now. Please come back when voting opens again.";
   if (status.nextChange === "opens") return "Voting is closed right now. Please come back when voting opens.";
   return "Voting is closed right now.";
 }
@@ -417,6 +428,7 @@ async function cast(body: Record<string, unknown>) {
   const summary: Array<{ ballot: string; choice: number; round: number }> = [];
   const seen = new Set<number>();
   let municipalityLabel = "";
+  let provinceName = "";
 
   for (const item of list as Array<Record<string, unknown>>) {
     const ballot = ballotIndex(item.ballot);
@@ -431,6 +443,7 @@ async function cast(body: Record<string, unknown>) {
       throw new HttpError(400, "Both ballots must be for the same municipality.");
     }
     municipalityLabel = municipality.label;
+    provinceName = municipality.province;
 
     const choice = validateChoice(item.choice, partyCount);
     const round = Number(await contract.currentRound(ballot, municipality.id));
@@ -484,6 +497,13 @@ async function cast(body: Record<string, unknown>) {
     throw new HttpError(502, `Blockchain rejected the request: ${message}`);
   }
   if (!receipt || receipt.status !== 1) throw new HttpError(502, "The blockchain transaction did not succeed.");
+
+  // Special votes (cast on the special-votes day) are counted off-chain for the dashboard: province and time only,
+  // nothing that identifies the voter or how they voted. A failure here never undoes the vote.
+  if (hours.kind === "special") {
+    const counted = await db.from("special_votes").insert({ province: provinceName, tx_hash: receipt.hash });
+    if (counted.error) console.error("Could not count the special vote:", counted.error.message);
+  }
 
   // Protest comments are stored off-chain and shown on the dashboard automatically, with the province only.
   // Comments that look like they identify someone (numbers, emails, links) are saved as "rejected" and never shown.
