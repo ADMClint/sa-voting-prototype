@@ -142,7 +142,14 @@ def banner(election_name, voters, election_open=True, final=True, count_text="",
     label = "LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS"
     # warn = None, or (kind, sentence_one, sentence_two) with kind "closing" or "opening": a full-width centred message row
     warn_class = f" {warn[0]}" if warn else ""
-    warn_html = f"<span>{html.escape(warn[1])}</span> <span>{html.escape(warn[2])}</span>" if warn else ""
+    # The two sentence spans and the count are ALWAYS present and always hold some text (an invisible zero-width space when
+    # empty). The live script only changes the text inside them, never adds or removes anything, because Streamlit's page
+    # engine owns these pieces and crashes ("removeChild") if they are removed behind its back.
+    zw = "\u200b"
+    one = html.escape(warn[1]) if warn else zw
+    two = html.escape(warn[2]) if warn else zw
+    warn_html = f'<span data-live="w1">{one}</span> <span data-live="w2">{two}</span>'
+    count_html = html.escape(count_text) if count_text else zw
     state = "VOTING OPEN" if election_open else "VOTING CLOSED"
     return _one_line(f"""
 <div class="iec-banner"><div class="iec-inner">
@@ -151,7 +158,7 @@ def banner(election_name, voters, election_open=True, final=True, count_text="",
 <div class="iec-sub"><span class="live-dot {dot}" data-live="dot"></span><span data-live="sub">{label}</span></div></div></div>
 <div class="iec-right"><div class="big">{fmt_int(voters)}</div><div class="small">VOTERS</div>
 <div class="iec-state"><span class="live-dot {dot}" data-live="dot"></span><span data-live="state">{state}</span></div>
-<div class="iec-count" data-live="count">{html.escape(count_text)}</div></div>
+<div class="iec-count" data-live="count">{count_html}</div></div>
 <div class="iec-warn{warn_class}" data-live="warn">{warn_html}</div>
 </div></div>
 <div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>

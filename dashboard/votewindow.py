@@ -85,14 +85,19 @@ function clock(total) { const s = Math.max(0, Math.floor(total)), d = Math.floor
 async function load() { if (!API || loading) return; loading = true;
   try { const t0 = Date.now(), r = await fetch(API + "/status", {cache: "no-store"}); if (!r.ok) throw 0; const d = await r.json(), t1 = Date.now();
     if (d && d.state) snap = {d, offset: d.serverTime - Math.round((t0 + t1) / 2)}; } catch (e) { /* keep the last known status */ } finally { loading = false; } }
+// IMPORTANT: Streamlit's page engine owns the banner. We may only change attributes and the TEXT inside the existing pieces.
+// Never add, remove or replace elements here: that makes Streamlit crash with "removeChild" the next time it refreshes.
+const ZW = "\u200b";
+function setText(el, t) { if (!el) return; const n = el.firstChild; if (n && n.nodeType === 3) { if (n.nodeValue !== t) n.nodeValue = t; } }
+function setClass(el, c) { if (el && el.className !== c) el.className = c; }
 function paint(open, final, count, warn) { try { const doc = window.parent.document;
   doc.querySelectorAll('[data-live="dot"]').forEach(el => { el.classList.toggle("on", open); el.classList.toggle("off", !open); });
-  const st = doc.querySelector('[data-live="state"]'); if (st) st.textContent = open ? "VOTING OPEN" : "VOTING CLOSED";
-  const sub = doc.querySelector('[data-live="sub"]'); if (sub) sub.textContent = open ? "LIVE RESULTS" : "VOTING CLOSED - FINAL RESULTS";
-  const c = doc.querySelector('[data-live="count"]'); if (c) { c.textContent = count; c.className = "iec-count"; }
-  const w = doc.querySelector('[data-live="warn"]');
-  if (w) { w.className = "iec-warn" + (warn ? " " + warn.kind : ""); w.textContent = "";
-    if (warn) [warn.one, warn.two].forEach(t => { const sp = doc.createElement("span"); sp.textContent = t; w.appendChild(sp); w.appendChild(doc.createTextNode(" ")); }); }
+  setText(doc.querySelector('[data-live="state"]'), open ? "VOTING OPEN" : "VOTING CLOSED");
+  setText(doc.querySelector('[data-live="sub"]'), open ? "LIVE RESULTS" : "VOTING CLOSED - FINAL RESULTS");
+  setText(doc.querySelector('[data-live="count"]'), count || ZW);
+  setClass(doc.querySelector('[data-live="warn"]'), "iec-warn" + (warn ? " " + warn.kind : ""));
+  setText(doc.querySelector('[data-live="w1"]'), warn ? warn.one : ZW);
+  setText(doc.querySelector('[data-live="w2"]'), warn ? warn.two : ZW);
  } catch (e) { /* the banner sits outside this frame; if it cannot be reached, the next refresh fixes it */ } }
 function draw() {
   if (!CONTRACT_OPEN) { paint(false, true, "", null); return; }
