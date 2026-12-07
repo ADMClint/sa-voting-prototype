@@ -1,4 +1,4 @@
-# dashboard/app.py  (VERSION 3)
+# dashboard/app.py  (VERSION 3.5)
 # Live public results dashboard for the national and provincial ballots. Everything on it is rebuilt from the
 # public records of the voting contract on the blockchain (chain.py), except the moderated protest comments.
 import hashlib
@@ -6,6 +6,7 @@ import importlib
 import inspect
 import json
 import os
+import sys
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -87,6 +88,16 @@ def show(markup):
     st.markdown(markup, unsafe_allow_html=True)
 
 
+def safely(make, fallback):
+    """The extras (voting hours, fraud and special-vote counts) must never take the whole dashboard down:
+    if one of them fails, the dashboard keeps working without it and the reason is written to the app log."""
+    try:
+        return make()
+    except Exception as exc:
+        print(f"[dashboard] optional part failed and was skipped: {exc!r}", file=sys.stderr)
+        return fallback
+
+
 # ---------------------------------------------------------------- configuration
 
 rpc_url = get_setting("RPC_URL", "https://ethereum-sepolia-rpc.publicnode.com")
@@ -98,7 +109,7 @@ history_url = get_setting("HISTORY_API_URL", chain.DEFAULT_HISTORY_URL)
 supabase_url = get_setting("SUPABASE_URL")
 supabase_key = get_setting("SUPABASE_ANON_KEY")
 # How often the page re-reads the blockchain. Default 2 minutes; set REFRESH_SECONDS in the secrets to change it.
-APP_VERSION = "3.0"
+APP_VERSION = "3.5"
 REFRESH_SECONDS = max(10, int(get_setting("REFRESH_SECONDS", "120")))
 # The audit ledger lists ballot tokens and transactions, so it is hidden by default.
 show_ledger = get_setting("SHOW_LEDGER", "false").strip().lower() == "true"
@@ -131,15 +142,18 @@ def live_view():
     state = tally.build(ledger.events, ledger.revotes, slots)
 
     # voting hours: the contract must be open AND the scheduled hours must allow voting
-    hours = get_voting_status(supabase_url)
-    is_open, is_final = votewindow.effective(live["open"], hours)
-    fraud_rows, fraud_status = get_fraud_counts(supabase_url, supabase_key)
-    fraud_info = fraud.summarise(fraud_rows, fraud_status)
+    contract_open = bool(live["open"])
+    hours = safely(lambda: get_voting_status(supabase_url), None)
+    is_open, is_final = safely(lambda: votewindow.effective(live["open"], hours), (contract_open, not contract_open))
+    fraud_rows, fraud_status = safely(lambda: get_fraud_counts(supabase_url, supabase_key), ([], "unreachable"))
+    fraud_info = safely(lambda: fraud.summarise(fraud_rows, fraud_status), {"ok": False})
 
     # top: voters, the open/closed light with its countdown, then the headline numbers
-    special_rows, special_status = get_special_counts(supabase_url, supabase_key)
-    special_info = special.summarise(special_rows, special_status)
-    count_text, warn_message, state_text, sub_text = votewindow.describe(hours, bool(live["open"]))
+    special_rows, special_status = safely(lambda: get_special_counts(supabase_url, supabase_key), ([], "unreachable"))
+    special_info = safely(lambda: special.summarise(special_rows, special_status), {"ok": False})
+    count_text, warn_message, state_text, sub_text = safely(
+        lambda: votewindow.describe(hours, contract_open),
+        ("", None, "VOTING OPEN" if contract_open else "VOTING CLOSED", "LIVE RESULTS" if contract_open else "VOTING CLOSED - FINAL RESULTS"))
     show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, warn_message, state_text, sub_text))
     by = state["by_ballot"]
     split = lambda key: f"Provincial {ui.fmt_int(by[0][key])} | National {ui.fmt_int(by[1][key])}"
@@ -171,8 +185,9 @@ def live_view():
                               "This is normal for a few seconds after a vote. If it stays, set DEPLOY_BLOCK to an earlier block."))
 
     # the interactive map, tables, seats and protest comments (comments sit under the map, and last on phones)
-    comment_list, comment_status = get_comments(supabase_url, supabase_key)
-    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info, votewindow.ticker_script(supabase_url, bool(live["open"]))), height=1000, scrolling=False)
+    comment_list, comment_status = safely(lambda: get_comments(supabase_url, supabase_key), ([], "unreachable"))
+    ticker = safely(lambda: votewindow.ticker_script(supabase_url, contract_open), "")
+    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info, ticker), height=1000, scrolling=False)
 
     # then the PDF and the footer
 

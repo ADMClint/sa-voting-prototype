@@ -161,7 +161,6 @@ def banner(election_name, voters, election_open=True, final=True, count_text="",
 <div class="iec-count" data-live="count">{count_html}</div></div>
 <div class="iec-warn{warn_class}" data-live="warn">{warn_html}</div>
 </div></div>
-<div class="notice">Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa.</div>
 """)
 
 
@@ -187,4 +186,6 @@ def heading(text):
 
 
 def footer(text):
-    return f'<div class="foot">{html.escape(text)}</div>'
+    # The "unofficial prototype" notice lives here now (small, but always on the page) instead of in a bar under the banner.
+    note = "Unofficial prototype on a test blockchain. Not affiliated with, or endorsed by, the Electoral Commission of South Africa."
+    return f'<div class="foot">{html.escape(text)}<br>{html.escape(note)}</div>'
