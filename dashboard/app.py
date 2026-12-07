@@ -17,6 +17,7 @@ import comments
 import fraud
 import mapwidget
 import report
+import special
 import tally
 import ui
 import votewindow
@@ -25,7 +26,7 @@ st.set_page_config(page_title="SA Live Election Results", page_icon="🗳️", l
 
 # A dashboard that has been running for a while keeps old copies of these files in memory. Reloading them on every
 # page run means a replaced file takes effect straight away, and the check below explains clearly if a file is outdated.
-for _module in (ui, tally, comments, fraud, votewindow, mapwidget, report):
+for _module in (ui, tally, comments, fraud, special, votewindow, mapwidget, report):
     importlib.reload(_module)
 if "fraud" not in inspect.signature(mapwidget.build_html).parameters:
     st.error("The file dashboard\\mapwidget.py is an OLD version. Copy the newest mapwidget.py from the latest zip into the "
@@ -55,6 +56,11 @@ def get_comments(url, key):
 @st.cache_data(ttl=30, show_spinner=False)
 def get_fraud_counts(url, key):
     return fraud.fetch_counts(url, key)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def get_special_counts(url, key):
+    return special.fetch_counts(url, key)
 
 
 @st.cache_data(ttl=5, show_spinner=False)
@@ -131,8 +137,10 @@ def live_view():
     fraud_info = fraud.summarise(fraud_rows, fraud_status)
 
     # top: voters, the open/closed light with its countdown, then the headline numbers
-    count_text, warn_message = votewindow.describe(hours, bool(live["open"]))
-    show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, warn_message))
+    special_rows, special_status = get_special_counts(supabase_url, supabase_key)
+    special_info = special.summarise(special_rows, special_status)
+    count_text, warn_message, state_text, sub_text = votewindow.describe(hours, bool(live["open"]))
+    show(ui.banner(live["name"], state["voters"], is_open, is_final, count_text, warn_message, state_text, sub_text))
     by = state["by_ballot"]
     split = lambda key: f"Provincial {ui.fmt_int(by[0][key])} | National {ui.fmt_int(by[1][key])}"
     if fraud_info["ok"]:
@@ -140,8 +148,11 @@ def live_view():
                       f"Deceased {ui.fmt_int(fraud_info['deceased'])} | Foreign national {ui.fmt_int(fraud_info['foreign'])}", "alert")
     else:
         fraud_card = ("Attempted fraud", "n/a", "Not available right now", "alert")
+    special_card = ("Special votes", ui.fmt_int(special_info["total"]) if special_info["ok"] else "n/a",
+                    "Voters, counted in the totals" if special_info["ok"] else "Not available right now")
     show(ui.kpis([
         ("Ballots counted", ui.fmt_int(state["ballots_counted"]), split("cast")),
+        special_card,
         ("No vote (protest)", ui.fmt_int(state["protest"]), split("protest")),
         ("Spoilt ballots", ui.fmt_int(state["spoilt"]), split("spoilt")),
         fraud_card,

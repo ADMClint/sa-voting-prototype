@@ -47,32 +47,36 @@ def _clock(total):
 
 
 def describe(status, contract_open=True):
-    """(count_text, warn) for the banner, worked out the same way as the script below.
-    count_text: the short line under the pill ("Closes in 12:00", "Opens in 25:00").
-    warn: None, or (kind, sentence_one, sentence_two) for the full-width message in the last minutes before a change.
-    kind is "closing" (red) or "opening" (amber)."""
-    if not contract_open or not status:
-        return "", None
+    """Everything the banner shows about voting hours: (count_text, warn, state_text, sub_text).
+    count_text: the short line under the pill ("Closes in 12:00", "Special votes open in 25:00").
+    warn: None, or (kind, sentence_one, sentence_two) for the full-width message in the last minutes before a change;
+          kind is "closing" (red) or "opening" (amber). This dashboard is public, so the closing warning is one sentence only.
+    state_text: the words in the pill. sub_text: the line under the election title.
+    The same rules are written again in JavaScript below (_SCRIPT): keep the two in step."""
+    if not contract_open:
+        return "", None, "VOTING CLOSED", "VOTING CLOSED - FINAL RESULTS"
+    if not status:
+        return "", None, "VOTING OPEN", "LIVE RESULTS"
     left = None
     nxt = status.get("nextChangeAt")
     if nxt is not None:
         left = max(0, (nxt - status.get("serverTime", nxt)) / 1000.0)
     warn = left is not None and status.get("warnSeconds", 0) > 0 and left <= status["warnSeconds"]
     if status.get("state") == "open":
+        special = status.get("kind") == "special"
+        sub = "LIVE RESULTS - SPECIAL VOTES" if special else "LIVE RESULTS"
         if left is None:
-            return "", None
-        text = f"Closes in {_clock(left)}"
-        if warn:
-            return text, ("closing", f"Voting is about to close in {_clock(left)}.", "Please finish your vote.")
-        return text, None
-    if status.get("final"):
-        return "Voting has ended", None
-    if left is None:
-        return "", None
-    text = f"Opens in {_clock(left)}"
-    if warn:
-        return text, ("opening", f"Voting will be opened in {_clock(left)}.", "Please have your identity document ready.")
-    return text, None
+            return "", None, "VOTING OPEN", sub
+        count = f"Special votes close in {_clock(left)}" if special else f"Closes in {_clock(left)}"
+        return count, (("closing", f"Voting is about to close in {_clock(left)}.", "") if warn else None), "VOTING OPEN", sub
+    if status.get("final") or (left is None and not status.get("started")):
+        return ("Voting has ended" if status.get("final") else ""), None, "VOTING CLOSED", "VOTING CLOSED - FINAL RESULTS"
+    if left is None:  # closed by hand, no planned opening
+        return "", None, "VOTING CLOSED", "VOTING CLOSED - FINAL RESULTS"
+    word = "VOTING PAUSED" if status.get("started") else "VOTING CLOSED"
+    count = f"Special votes open in {_clock(left)}" if status.get("nextKind") == "special" else f"Opens in {_clock(left)}"
+    message = ("opening", f"Voting will be opened in {_clock(left)}.", "Please have your identity document ready.") if warn else None
+    return count, message, word, word
 
 
 _SCRIPT = r"""
@@ -90,27 +94,35 @@ async function load() { if (!API || loading) return; loading = true;
 const ZW = "\u200b";
 function setText(el, t) { if (!el) return; const n = el.firstChild; if (n && n.nodeType === 3) { if (n.nodeValue !== t) n.nodeValue = t; } }
 function setClass(el, c) { if (el && el.className !== c) el.className = c; }
-function paint(open, final, count, warn) { try { const doc = window.parent.document;
+function paint(open, stateText, subText, count, warn) { try { const doc = window.parent.document;
   doc.querySelectorAll('[data-live="dot"]').forEach(el => { el.classList.toggle("on", open); el.classList.toggle("off", !open); });
-  setText(doc.querySelector('[data-live="state"]'), open ? "VOTING OPEN" : "VOTING CLOSED");
-  setText(doc.querySelector('[data-live="sub"]'), open ? "LIVE RESULTS" : "VOTING CLOSED - FINAL RESULTS");
+  setText(doc.querySelector('[data-live="state"]'), stateText);
+  setText(doc.querySelector('[data-live="sub"]'), subText);
   setText(doc.querySelector('[data-live="count"]'), count || ZW);
   setClass(doc.querySelector('[data-live="warn"]'), "iec-warn" + (warn ? " " + warn.kind : ""));
   setText(doc.querySelector('[data-live="w1"]'), warn ? warn.one : ZW);
-  setText(doc.querySelector('[data-live="w2"]'), warn ? warn.two : ZW);
+  setText(doc.querySelector('[data-live="w2"]'), warn && warn.two ? warn.two : ZW);
  } catch (e) { /* the banner sits outside this frame; if it cannot be reached, the next refresh fixes it */ } }
 function draw() {
-  if (!CONTRACT_OPEN) { paint(false, true, "", null); return; }
+  if (!CONTRACT_OPEN) { paint(false, "VOTING CLOSED", "VOTING CLOSED - FINAL RESULTS", "", null); return; }
   if (!snap) return;
   const d = snap.d, now = Date.now() + snap.offset; let state = d.state, left = null, warn = false, next = d.nextChange, flipped = false;
   if (d.nextChangeAt !== null && d.nextChangeAt !== undefined) { const ms = d.nextChangeAt - now;
     if (ms <= 0) { state = d.state === "open" ? "closed" : "open"; next = null; flipped = true; }
     else { left = Math.ceil(ms / 1000); warn = d.warnSeconds > 0 && ms <= d.warnSeconds * 1000; } }
-  let count = "", w = null;
-  if (state === "open") { if (left !== null) { count = `Closes in ${clock(left)}`; if (warn) w = {kind: "closing", one: `Voting is about to close in ${clock(left)}.`, two: "Please finish your vote."}; } }
-  else if (d.final) { count = "Voting has ended"; }
-  else if (left !== null && next === "opens") { count = `Opens in ${clock(left)}`; if (warn) w = {kind: "opening", one: `Voting will be opened in ${clock(left)}.`, two: "Please have your identity document ready."}; }
-  paint(state === "open", Boolean(d.final), count, w);
+  let count = "", w = null, stateText, subText;
+  if (state === "open") {
+    const special = d.state === "open" && d.kind === "special" && !flipped;
+    stateText = "VOTING OPEN"; subText = special ? "LIVE RESULTS - SPECIAL VOTES" : "LIVE RESULTS";
+    if (left !== null) { count = special ? `Special votes close in ${clock(left)}` : `Closes in ${clock(left)}`;
+      if (warn) w = {kind: "closing", one: `Voting is about to close in ${clock(left)}.`, two: ""}; }
+  } else if (d.final || (!flipped && left === null && !d.started)) { stateText = "VOTING CLOSED"; subText = "VOTING CLOSED - FINAL RESULTS"; if (d.final) count = "Voting has ended"; }
+  else if (flipped || left !== null) {
+    const word = (d.started || flipped) ? "VOTING PAUSED" : "VOTING CLOSED"; stateText = word; subText = word;
+    if (left !== null) { count = d.nextKind === "special" ? `Special votes open in ${clock(left)}` : `Opens in ${clock(left)}`;
+      if (warn) w = {kind: "opening", one: `Voting will be opened in ${clock(left)}.`, two: "Please have your identity document ready."}; }
+  } else { stateText = "VOTING CLOSED"; subText = "VOTING CLOSED - FINAL RESULTS"; }
+  paint(state === "open", stateText, subText, count, w);
   if (flipped) load();
 }
 load().then(draw); setInterval(load, 20000); setInterval(draw, 1000);

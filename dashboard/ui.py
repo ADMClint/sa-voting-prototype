@@ -137,9 +137,9 @@ def css():
     return _one_line(base.replace("</style>", logo_css() + "\n</style>"))
 
 
-def banner(election_name, voters, election_open=True, final=True, count_text="", warn=None):
+def banner(election_name, voters, election_open=True, final=True, count_text="", warn=None, state_text=None, sub_text=None):
     dot = "on" if election_open else "off"
-    label = "LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS"
+    label = sub_text or ("LIVE RESULTS" if election_open else "VOTING CLOSED - FINAL RESULTS")
     # warn = None, or (kind, sentence_one, sentence_two) with kind "closing" or "opening": a full-width centred message row
     warn_class = f" {warn[0]}" if warn else ""
     # The two sentence spans and the count are ALWAYS present and always hold some text (an invisible zero-width space when
@@ -147,10 +147,10 @@ def banner(election_name, voters, election_open=True, final=True, count_text="",
     # engine owns these pieces and crashes ("removeChild") if they are removed behind its back.
     zw = "\u200b"
     one = html.escape(warn[1]) if warn else zw
-    two = html.escape(warn[2]) if warn else zw
+    two = (html.escape(warn[2]) or zw) if warn else zw
     warn_html = f'<span data-live="w1">{one}</span> <span data-live="w2">{two}</span>'
     count_html = html.escape(count_text) if count_text else zw
-    state = "VOTING OPEN" if election_open else "VOTING CLOSED"
+    state = state_text or ("VOTING OPEN" if election_open else "VOTING CLOSED")
     return _one_line(f"""
 <div class="iec-banner"><div class="iec-inner">
 <div class="iec-left"><div class="logo-tile"><span class="iec-img lg-iec" role="img" aria-label="IEC logo"></span></div>

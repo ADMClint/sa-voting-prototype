@@ -76,8 +76,8 @@ tr.zero td{opacity:.45}
 .other b{display:block;font-size:1.05rem}
 .empty{padding:14px;text-align:center;color:var(--mute);background:#F6F9FC;border-radius:8px;margin-bottom:8px;font-size:.9rem}
 .cm-h{font-size:1.05rem;font-weight:800;color:var(--blue);border-bottom:2px solid var(--line);padding-bottom:8px;margin-bottom:8px}
-.ticker{flex:1 1 auto;min-height:190px;overflow:hidden;position:relative}
-.ticker-track{animation:scrollup var(--dur,40s) linear infinite}
+.ticker{flex:1 1 0;min-height:190px;overflow:hidden;position:relative}
+.ticker-track{position:absolute;left:0;right:0;top:0;animation:scrollup var(--dur,40s) linear infinite}
 .ticker:hover .ticker-track{animation-play-state:paused}
 @keyframes scrollup{from{transform:translateY(0)}to{transform:translateY(-50%)}}
 @media (prefers-reduced-motion:reduce){.ticker{overflow-y:auto}.ticker-track{animation:none}}
