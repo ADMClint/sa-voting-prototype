@@ -43,6 +43,7 @@ import {
 } from "./lib.ts";
 import { MUNICIPALITIES } from "./geography.ts";
 import { computeVotingStatus, mayFinish, mayStart, publicStatus } from "./votingwindow.ts";
+import { ALLOWED_MODES, parseAdminMessage, presetPlan, validateWindows } from "./admin.ts";
 import type { VotingConfig, VotingStatus, VotingWindow } from "./votingwindow.ts";
 
 // ----------------------------------------------------------------------------- HTTP helpers
@@ -86,6 +87,7 @@ function getSupabase() {
 type Db = ReturnType<typeof getSupabase>;
 
 const CONTRACT_ABI = [
+  "function owner() view returns (address)",
   "function electionOpen() view returns (bool)",
   "function partyCount() view returns (uint8)",
   "function currentRound(uint8 ballot, uint16 municipalityId) view returns (uint8)",
@@ -274,6 +276,117 @@ async function fraudAddress(body: Record<string, unknown>) {
   return { ok: true };
 }
 
+// ----------------------------------------------------------------------------- admin page (owner wallet signature)
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function adminSnapshot(db: Db) {
+  const config = await db.from("voting_config")
+    .select("mode, open_at, close_at, cycle_start, open_minutes, closed_minutes, warn_minutes, grace_minutes").eq("id", 1).maybeSingle();
+  const windows = await db.from("voting_windows").select("kind, open_at, close_at").order("open_at");
+  const status = await getVotingStatus(db);
+  return { config: config.data ?? null, windows: windows.data ?? [], status: publicStatus(status) };
+}
+
+/**
+ * The admin page's one entry point. The page sends { message, signature }; the message is signed by the owner's wallet.
+ * We recover the signer from the signature and accept it ONLY if it is the owner recorded in the voting contract.
+ */
+async function adminAction(body: Record<string, unknown>) {
+  const message = String(body.message ?? "");
+  const signature = String(body.signature ?? "");
+  if (!message || !signature || message.length > 4000) throw new HttpError(400, "The signed admin message is missing.");
+
+  let signer: string;
+  try {
+    signer = ethers.verifyMessage(message, signature);
+  } catch {
+    throw new HttpError(401, "The signature could not be read. Please sign again.");
+  }
+  const { contract } = getChain();
+  const owner = String(await contract.owner());
+  if (signer.toLowerCase() !== owner.toLowerCase()) {
+    throw new HttpError(403, "This wallet is not the election owner, so it may not change the election.");
+  }
+
+  let request;
+  try {
+    request = parseAdminMessage(message, Date.now());
+  } catch (err) {
+    throw new HttpError(400, (err as Error).message);
+  }
+
+  const db = getSupabase();
+  if (request.action === "get_config") return { ok: true, ...(await adminSnapshot(db)) };
+
+  // Every change is written to the admin log first. A signed message can only be used ONCE (replay protection).
+  const logged = await db.from("admin_log").insert({
+    address: signer, action: request.action, details: request.payload, msg_hash: await sha256Hex(message),
+  });
+  if (logged.error) {
+    if (logged.error.code === "23505") throw new HttpError(409, "This request was already used. Please press the button again.");
+    console.error("admin_log problem:", logged.error.message);
+    throw new HttpError(500, "The admin log is not set up yet. The administrator must run v3_5_status_board.sql.");
+  }
+
+  const fail = (what: string, message: string) => { console.error(what, message); throw new HttpError(500, `${what}: ${message}`); };
+
+  if (request.action === "set_mode") {
+    const mode = String(request.payload.mode ?? "");
+    if (!ALLOWED_MODES.includes(mode)) throw new HttpError(400, "That voting mode is not allowed.");
+    if (mode === "windows") {
+      const count = await db.from("voting_windows").select("id", { count: "exact", head: true });
+      if (!count.count) throw new HttpError(400, "Add at least one voting window first, then switch to the schedule.");
+    }
+    const updated = await db.from("voting_config").update({ mode, updated_at: new Date().toISOString() }).eq("id", 1);
+    if (updated.error) fail("Could not change the voting mode", updated.error.message);
+  } else if (request.action === "set_windows") {
+    let windows;
+    try {
+      windows = validateWindows(request.payload.windows);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    const cleared = await db.from("voting_windows").delete().gt("id", 0);
+    if (cleared.error) fail("Could not clear the old windows", cleared.error.message);
+    if (windows.length) {
+      const inserted = await db.from("voting_windows").insert(windows);
+      if (inserted.error) fail("Could not save the windows", inserted.error.message);
+    }
+    const updated = await db.from("voting_config")
+      .update({ mode: windows.length ? "windows" : "force_closed", updated_at: new Date().toISOString() }).eq("id", 1);
+    if (updated.error) fail("Could not switch to the schedule", updated.error.message);
+  } else if (request.action === "test_preset") {
+    let plan;
+    try {
+      plan = presetPlan(String(request.payload.name ?? ""), Date.now());
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    if (plan.kind === "cycle") {
+      const updated = await db.from("voting_config").update({
+        mode: "test_cycle", cycle_start: plan.cycle_start, open_minutes: plan.open_minutes, closed_minutes: plan.closed_minutes,
+        warn_minutes: 15, grace_minutes: 5, updated_at: new Date().toISOString(),
+      }).eq("id", 1);
+      if (updated.error) fail("Could not start the test", updated.error.message);
+    } else {
+      const cleared = await db.from("voting_windows").delete().gt("id", 0);
+      if (cleared.error) fail("Could not clear the old windows", cleared.error.message);
+      const inserted = await db.from("voting_windows").insert(plan.windows);
+      if (inserted.error) fail("Could not save the test windows", inserted.error.message);
+      const updated = await db.from("voting_config")
+        .update({ mode: "windows", warn_minutes: 15, grace_minutes: 5, updated_at: new Date().toISOString() }).eq("id", 1);
+      if (updated.error) fail("Could not start the test", updated.error.message);
+    }
+  } else {
+    throw new HttpError(400, "Unknown admin action.");
+  }
+  return { ok: true, ...(await adminSnapshot(db)) };
+}
+
 // ----------------------------------------------------------------------------- route: identify
 
 async function identify(body: Record<string, unknown>) {
@@ -297,6 +410,19 @@ async function identify(body: Record<string, unknown>) {
   if (!person) throw new HttpError(404, "This ID number was not found in the Home Affairs registry.");
   // 2b. Deceased or foreign-national ID: refuse, and keep a private record (photo, station, time) for the IEC.
   if (person.voter_status && person.voter_status !== "active") await recordFraudAttempt(db, person, body);
+
+  // 2c. While SPECIAL votes are open, only voters with an approved special vote (the special_voters list) may start.
+  //     Anyone else gets a polite refusal (this is not fraud). On election day this check does not apply.
+  if (hours.kind === "special") {
+    const approved = await db.from("special_voters").select("id_number").eq("id_number", idNumber).maybeSingle();
+    if (approved.error) {
+      console.error("special_voters problem:", approved.error.message);
+      throw new HttpError(500, "The special-voters list is not set up yet. The administrator must run v3_4_special_voters.sql.");
+    }
+    if (!approved.data) {
+      throw new HttpError(403, "This ID number is not approved for a special vote. Please vote on election day.", { notApprovedSpecial: true });
+    }
+  }
   if (!person.municipality) {
     throw new HttpError(422, "This registration has no municipality. Please use one of the version 2 test voters.");
   }
@@ -535,7 +661,10 @@ Deno.serve(async (req: Request) => {
   try {
     const path = new URL(req.url).pathname.replace(/\/+$/, "");
 
-    if (req.method === "GET" && path.endsWith("/health")) return reply({ ok: true, version: 3 });
+    // /health says exactly which server version is running, so you can always check what is deployed.
+    if (req.method === "GET" && path.endsWith("/health")) {
+      return reply({ ok: true, version: "3.7", features: ["fraud", "voting-hours", "windows", "special-voters-list", "admin-page"] });
+    }
     // /ping touches the database on purpose, so the free Supabase project sees real activity and is not paused.
     if (req.method === "GET" && path.endsWith("/ping")) {
       const hours = await getVotingStatus(getSupabase());
@@ -543,6 +672,20 @@ Deno.serve(async (req: Request) => {
     }
     // /status is public: the voter app and the dashboard use it for the countdown and the open/closed light.
     if (req.method === "GET" && path.endsWith("/status")) return reply(publicStatus(await getVotingStatus(getSupabase())));
+    // /public-config: public facts about the contract, used by the admin page (an address on a public blockchain is not secret).
+    if (req.method === "GET" && path.endsWith("/public-config")) {
+      const db = getSupabase();
+      const mode = await db.from("voting_config").select("mode").eq("id", 1).maybeSingle();
+      const windows = await db.from("voting_windows").select("kind, open_at, close_at").order("open_at");
+      return reply({
+        contractAddress: secret("CONTRACT_ADDRESS"),
+        chainId: Number(Deno.env.get("CHAIN_ID") ?? "11155111"),
+        mode: mode.data?.mode ?? null,
+        windows: windows.data ?? [],
+      });
+    }
+    // /admin: every request must carry a message SIGNED by the election owner's wallet (see admin.ts).
+    if (req.method === "POST" && path.endsWith("/admin")) return reply(await adminAction(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/fraud-address")) return reply(await fraudAddress(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/identify")) return reply(await identify(await readJson(req)));
     if (req.method === "POST" && path.endsWith("/issue-tokens")) return reply(await issueTokens(await readJson(req)));
