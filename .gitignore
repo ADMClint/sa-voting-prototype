@@ -6,3 +6,4 @@ dashboard/.streamlit/secrets.toml
 node_modules/
 .supabase/
 supabase/.temp/
+__pycache__/
