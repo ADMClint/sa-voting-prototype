@@ -92,10 +92,28 @@ tr.zero td{opacity:.45}
   .pn b{font-size:.85rem}
   svg{max-height:560px}
 }
+#board{display:none}
+#board h3{margin:0 0 8px;font-size:1.05rem;color:var(--ink)} #board .card{margin-bottom:14px}
+.note{color:var(--mute);font-size:.8rem;margin:6px 0 0;line-height:1.4} .note-i{color:var(--mute);font-size:.74rem}
+.lgwrap{overflow-x:auto} .lg{width:100%;border-collapse:collapse;font-size:.85rem}
+.lg th{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);text-align:left;padding:6px 8px;border-bottom:2px solid var(--line)}
+.lg td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle;text-align:left} .lg th.num,.lg td.num{text-align:right;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;border-radius:999px;padding:3px 10px;font-size:.74rem;font-weight:800;white-space:nowrap}
+.pill.maj{background:#E3F4E6;color:#1B6B2A} .pill.hung{background:#FFF1D6;color:#8A5A00} .pill.none{background:#EEF2F6;color:var(--mute)}
+.pdot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.combo{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.cp{display:inline-flex;align-items:center;border:1px solid var(--line);background:#F6F9FC;border-radius:999px;padding:4px 10px;font-size:.8rem;font-weight:700}
+.tot{margin-left:auto;font-weight:800;font-size:.85rem}
+.meter{position:relative;height:18px;border-radius:9px;background:#E9EFF5;overflow:hidden;margin:12px 0 8px} .meter i{display:block;height:100%;background:var(--blue)} .meter b{position:absolute;top:0;bottom:0;width:3px;background:#C62828}
+.picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;margin-top:8px}
+.picks label{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:.84rem;cursor:pointer;background:#fff} .picks label.on{border-color:var(--blue);background:#EAF4FC}
+.sel{padding:8px 10px;border:2px solid var(--line);border-radius:8px;font:inherit;font-size:.9rem;background:#fff;max-width:100%}
+.clrbtn{border:2px solid var(--line);background:#fff;border-radius:8px;padding:7px 12px;font-weight:700;color:var(--blue);margin-left:10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px} @media(max-width:800px){.two{grid-template-columns:1fr}}
 __LOGOS__
 </style></head><body>
-<div class="tabs" role="tablist"><button class="tab" id="t0" aria-pressed="true">Provincial ballot</button><button class="tab" id="t1" aria-pressed="false">National ballot</button></div>
-<div class="grid">
+<div class="tabs" role="tablist"><button class="tab" id="t0" aria-pressed="true">Provincial ballot</button><button class="tab" id="t1" aria-pressed="false">National ballot</button><button class="tab" id="t2" aria-pressed="false">Status board</button></div>
+<div class="grid" id="maingrid">
  <div class="card" id="mapcard">
   <div class="toolbar"><button id="back" disabled>&larr; Back</button><div class="search"><input id="q" type="search" placeholder="Search a municipality" autocomplete="off" aria-label="Search a municipality"><div id="sr"></div></div></div>
   <div class="chips" id="chips"></div>
@@ -104,6 +122,7 @@ __LOGOS__
  <div class="card" id="panel"></div>
  <div class="card" id="comments">__COMMENTS__</div>
 </div>
+<div id="board"></div>
 <script>
 const D = __DATA__;
 const M = D.map, P = D.parties, R = D.payload, N = R.slots, NS = "http://www.w3.org/2000/svg";
@@ -112,6 +131,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":
 let S = {b:0, prov:null, muni:null};
 try { const t = JSON.parse(sessionStorage.getItem("sa-dash") || "{}"); if (t && typeof t === "object") S = Object.assign(S, t); } catch(e) {}
 if (![0,1].includes(S.b)) S.b = 0;
+S.board = S.board === true;
+if (!S.cl || typeof S.cl !== "object" || typeof S.cl.leg !== "string" || !Array.isArray(S.cl.picks)) S.cl = {leg: "nat", picks: []};
+S.cl.picks = S.cl.picks.filter(i => Number.isInteger(i) && i >= 0 && i < N);
 if (S.prov !== null && !(S.prov >= 0 && S.prov < 9)) S.prov = null;
 if (S.muni !== null && !(S.muni >= 0 && S.muni < M.areas.length)) S.muni = null;
 if (S.muni !== null && M.areas[S.muni].p !== S.prov) S.muni = null;
@@ -232,7 +254,8 @@ document.getElementById("back").addEventListener("click", () => { if (S.muni !==
 const chips = document.getElementById("chips");
 chips.innerHTML = `<button class="chip" data-p="all">All provinces</button>` + M.provinces.map(p => `<button class="chip" data-p="${p.i}">${esc(p.n)}</button>`).join("");
 chips.addEventListener("click", e => { const c = e.target.closest(".chip"); if (!c) return; if (c.dataset.p === "all") choose(null, null); else choose(+c.dataset.p, null); });
-[0, 1].forEach(k => document.getElementById("t" + k).addEventListener("click", () => { S.b = k; update(false); }));
+[0, 1].forEach(k => document.getElementById("t" + k).addEventListener("click", () => { S.board = false; S.b = k; update(false); }));
+document.getElementById("t2").addEventListener("click", () => { S.board = true; update(false); });
 
 // ---------- search (municipalities and provinces)
 const q = document.getElementById("q"), sr = document.getElementById("sr");
@@ -248,7 +271,105 @@ sr.addEventListener("click", e => { const b = e.target.closest("button[data-k]")
   if (b.dataset.k === "p") choose(i, null); else choose(M.areas[i].p, i); q.value = ""; sr.style.display = "none"; });
 document.addEventListener("click", e => { if (!e.target.closest(".search")) sr.style.display = "none"; });
 
-function update(animate) { save(); [0, 1].forEach(k => document.getElementById("t" + k).setAttribute("aria-pressed", String(S.b === k))); paint(); panel(); if (animate) zoom(); else { setVB(targetVB()); drawLabels(); } fit(); }
+// ---------- status board (third tab): hung legislatures, coalition arithmetic, contested areas, re-votes
+const BALLOT_NAME = ["Provincial ballot", "National ballot", "Both ballots"];
+const CLOSE_PP = 2, CLOSE_MIN_VALID = 10;               // "close result" = top two within 2 percentage points, with at least 10 valid votes
+const byCode = {}; M.areas.forEach(a => { byCode[a.c] = a; });
+const legs = () => [{k: "nat", name: "National Assembly", seats: R.seatsNat, total: R.natSeatTotal}]
+  .concat(M.provinces.map((p, i) => ({k: "p" + i, name: p.n + " legislature", seats: R.seatsProv[i], total: R.provSeatTotals[i]})));
+const majOf = t => Math.floor(t / 2) + 1;
+function legInfo(l) { const sum = l.seats.reduce((a, b) => a + b, 0); let bi = -1, bv = 0; l.seats.forEach((v, i) => { if (v > bv) { bv = v; bi = i; } });
+  const maj = majOf(l.total); return {sum, bi, bv, maj, state: sum === 0 ? "none" : bv >= maj ? "majority" : "hung"}; }
+const pdot = i => P[i] ? `<span class="pdot" style="background:${P[i].color}"></span>` : "";
+const pname = i => P[i] ? esc(P[i].short) : "?";
+const curLeg = () => legs().find(l => l.k === S.cl.leg) || legs()[0];
+
+function coalitions(l) {
+  const info = legInfo(l); if (info.state === "none") return {kind: "none"}; if (info.state === "majority") return {kind: "single", info};
+  const ps = l.seats.map((v, i) => ({i, v})).filter(x => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 10), maj = info.maj, out = [];
+  for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) { const t = ps[a].v + ps[b].v; if (t >= maj) out.push({t, ids: [ps[a].i, ps[b].i]}); }
+  for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) for (let c = b + 1; c < ps.length; c++) {
+    const t = ps[a].v + ps[b].v + ps[c].v;
+    if (t >= maj && ps[a].v + ps[b].v < maj && ps[a].v + ps[c].v < maj && ps[b].v + ps[c].v < maj) out.push({t, ids: [ps[a].i, ps[b].i, ps[c].i]}); }
+  out.sort((x, y) => x.ids.length - y.ids.length || x.t - y.t);
+  return {kind: "list", info, total: out.length, list: out.slice(0, 10)};
+}
+
+function closeResults() {
+  const out = [];
+  [0, 1].forEach(b => { const t = R.ballots[String(b)]; t.muni.forEach((m, i) => { if (m === 0) return;
+    const v = valid(m); if (v < CLOSE_MIN_VALID) return;
+    const r = m.slice(0, N).map((x, k) => ({k, x})).sort((p, q) => q.x - p.x); if (r[0].x === 0 || r.length < 2) return;
+    const pp = (r[0].x - r[1].x) / v * 100; if (pp <= CLOSE_PP) out.push({b, i, a: r[0], c: r[1], pp, v}); }); });
+  return out.sort((x, y) => x.pp - y.pp).slice(0, 15);
+}
+
+function renderBoard() {
+  const L = legs(), el = document.getElementById("board");
+  const rows = L.map(l => { const f = legInfo(l); let st;
+    if (f.state === "none") st = '<span class="pill none">No results yet</span>';
+    else if (f.state === "majority") st = `<span class="pill maj">Majority: ${pname(f.bi)}</span>`;
+    else st = `<span class="pill hung">Hung</span> <span class="note-i">largest party is ${f.maj - f.bv} short</span>`;
+    return `<tr data-act="leg" data-k="${l.k}" style="cursor:pointer"><td><b>${esc(l.name)}</b></td><td class="num">${fmt(l.total)}</td><td class="num">${fmt(f.maj)}</td><td>${f.bi >= 0 ? pdot(f.bi) + pname(f.bi) + " (" + fmt(f.bv) + ")" : "-"}</td><td>${st}</td></tr>`; }).join("");
+  const cur = curLeg(), ci = legInfo(cur), co = coalitions(cur);
+  let combos;
+  if (co.kind === "none") combos = '<p class="note">No results yet for this legislature.</p>';
+  else if (co.kind === "single") combos = `<p class="note"><b>${pname(ci.bi)}</b> already has a majority on its own (${fmt(ci.bv)} of ${fmt(cur.total)} seats, ${fmt(ci.maj)} needed), so no combination is needed.</p>`;
+  else if (!co.list.length) combos = `<p class="note">With up to 3 of the largest parties, no combination reaches ${fmt(ci.maj)} seats.</p>`;
+  else combos = co.list.map(c => `<div class="combo">${c.ids.map(i => `<span class="cp">${pdot(i)}${pname(i)} ${fmt(cur.seats[i])}</span>`).join("<span>+</span>")}<span class="tot">= ${fmt(c.t)} seats (${c.t - ci.maj >= 0 ? "+" : ""}${fmt(c.t - ci.maj)} over the majority)</span></div>`).join("")
+    + `<p class="note">${co.total > co.list.length ? "Showing " + co.list.length + " of " + co.total + " combinations. " : ""}Fewest parties first, then the smallest majority.</p>`;
+  const opts = L.map(l => `<option value="${l.k}"${l.k === cur.k ? " selected" : ""}>${esc(l.name)}</option>`).join("");
+  const cand = cur.seats.map((v, i) => ({i, v})).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+  S.cl.picks = S.cl.picks.filter(i => cand.some(x => x.i === i));
+  const mine = S.cl.picks.reduce((a, i) => a + cur.seats[i], 0), maj = ci.maj, pct = Math.min(100, mine / cur.total * 100), mk = maj / cur.total * 100;
+  const verdict = !S.cl.picks.length ? "Tick the parties you want to combine." : mine >= maj ? `Reaches a majority: ${fmt(mine)} seats (${fmt(maj)} needed, ${fmt(mine - maj)} to spare).` : `Short of a majority by ${fmt(maj - mine)} seats (${fmt(mine)} of ${fmt(maj)} needed).`;
+  const picks = cand.length ? `<div class="picks">${cand.map(x => `<label class="${S.cl.picks.includes(x.i) ? "on" : ""}"><input type="checkbox" data-pk="${x.i}"${S.cl.picks.includes(x.i) ? " checked" : ""}> ${pdot(x.i)}<span>${pname(x.i)} <b>${fmt(x.v)}</b></span></label>`).join("")}</div>` : '<p class="note">No seats allocated yet.</p>';
+
+  const close = closeResults();
+  const closeHtml = close.length ? `<div class="lgwrap"><table class="lg"><tr><th>Area</th><th>Ballot</th><th>Top two parties</th><th class="num">Gap</th></tr>${close.map(c =>
+    `<tr><td><b>${esc(M.areas[c.i].n)}</b><br><small class="note-i">${esc(M.provinces[M.areas[c.i].p].n)}</small></td><td>${BALLOT_NAME[c.b]}</td><td>${pdot(c.a.k)}${pname(c.a.k)} ${fmt(c.a.x)}<br>${pdot(c.c.k)}${pname(c.c.k)} ${fmt(c.c.x)}</td><td class="num">${fmt(c.a.x - c.c.x)} votes<br><small class="note-i">${c.pp.toFixed(1)} points</small></td></tr>`).join("")}</table></div>`
+    : `<p class="note">No area is within ${CLOSE_PP} percentage points yet (areas need at least ${CLOSE_MIN_VALID} valid votes to count).</p>`;
+  const D2 = R.disputes || {ok: false, items: []}, ST = {under_review: "Under review", re_vote_ordered: "Re-vote ordered", resolved: "Resolved"};
+  const disp = !D2.ok ? '<p class="note">Dispute flags are not available right now.</p>' : D2.items.length ? `<div class="lgwrap"><table class="lg"><tr><th>Area</th><th>Ballot</th><th>Status</th><th>Note</th></tr>${D2.items.map(d => { const a = byCode[d.code];
+    return `<tr><td><b>${esc(a ? a.n : d.code)}</b>${a ? `<br><small class="note-i">${esc(M.provinces[a.p].n)}</small>` : ""}</td><td>${BALLOT_NAME[d.ballot] || ""}</td><td><span class="pill ${d.status === "resolved" ? "maj" : "hung"}">${ST[d.status] || esc(d.status)}</span></td><td>${esc(d.note)}</td></tr>`; }).join("")}</table></div>` : '<p class="note">No area is currently marked as contested.</p>';
+  const rv = (R.revotes || []);
+  const rvHtml = rv.length ? `<div class="lgwrap"><table class="lg"><tr><th>Area</th><th>Ballot</th><th>Round</th><th>Recorded in block</th></tr>${rv.map(r => { const a = M.areas[r.m];
+    return `<tr><td><b>${esc(a ? a.n : "Area " + r.m)}</b>${a ? `<br><small class="note-i">${esc(M.provinces[a.p].n)}</small>` : ""}</td><td>${BALLOT_NAME[r.b] || ""}</td><td>Round ${r.r}</td><td>${fmt(r.blk)}</td></tr>`; }).join("")}</table></div>`
+    + `<p class="note">In a re-vote area, votes from earlier rounds stay on the public record but are no longer counted (${fmt(R.ballots["0"].setAside + R.ballots["1"].setAside)} ballots set aside so far).</p>` : '<p class="note">No re-vote has been opened.</p>';
+
+  el.innerHTML = `
+  <div class="card"><h3>Legislatures: majority or hung?</h3>
+    <div class="lgwrap"><table class="lg"><tr><th>Legislature</th><th class="num">Seats</th><th class="num">Majority</th><th>Largest party</th><th>Status</th></tr>${rows}</table></div>
+    <p class="note">A legislature is hung when no party holds more than half the seats. Click a row to look at it below. The National Assembly uses the simplified 400-seat rule of this prototype.</p></div>
+  <div class="card"><h3>Coalition arithmetic</h3>
+    <label class="note" for="cl-leg">Legislature: </label><select class="sel" id="cl-leg">${opts}</select>
+    <h4 style="margin:14px 0 4px">Combinations that would reach a majority</h4>${combos}
+    <h4 style="margin:16px 0 2px">Build your own combination</h4>${picks}
+    <div class="meter"><i style="width:${pct}%"></i><b style="left:${mk}%" title="Majority"></b></div>
+    <div><b>${verdict}</b><button class="clrbtn" data-act="clear">Clear</button></div>
+    <p class="note">Arithmetic only. It shows what the seat numbers allow, not which parties will or should work together.</p></div>
+  <div class="two">
+    <div class="card"><h3>Close results</h3>${closeHtml}</div>
+    <div class="card"><h3>Areas under dispute</h3>${disp}</div></div>
+  <div class="card"><h3>Re-votes</h3>${rvHtml}</div>
+  <div class="note" style="margin:4px 2px 10px">Results are shown for provinces and municipalities only. Ward-level results are not available by design, to protect voter anonymity.</div>`;
+  save(); fit();
+}
+const boardEl = document.getElementById("board");
+boardEl.addEventListener("change", e => { const t = e.target;
+  if (t.id === "cl-leg") { S.cl.leg = t.value; S.cl.picks = []; renderBoard(); }
+  else if (t.dataset && t.dataset.pk !== undefined) { const i = +t.dataset.pk, k = S.cl.picks.indexOf(i); if (k >= 0) S.cl.picks.splice(k, 1); else S.cl.picks.push(i); renderBoard(); } });
+boardEl.addEventListener("click", e => { const b = e.target.closest("[data-act]"); if (!b) return;
+  if (b.dataset.act === "clear") { S.cl.picks = []; renderBoard(); }
+  else if (b.dataset.act === "leg") { S.cl.leg = b.dataset.k; S.cl.picks = []; renderBoard(); } });
+
+function update(animate) { save();
+  [0, 1].forEach(k => document.getElementById("t" + k).setAttribute("aria-pressed", String(!S.board && S.b === k)));
+  document.getElementById("t2").setAttribute("aria-pressed", String(S.board));
+  document.getElementById("maingrid").style.display = S.board ? "none" : "";
+  document.getElementById("board").style.display = S.board ? "block" : "none";
+  if (S.board) { renderBoard(); fit(); return; }
+  paint(); panel(); if (animate) zoom(); else { setVB(targetVB()); drawLabels(); } fit(); }
 // Streamlit reserves a fixed height for this frame, so we resize the frame AND the boxes around it to our real content height.
 // We measure the page's own content (never the frame, which would make it grow forever) and only act when it really changed.
 let lastH = 0, lastW = window.innerWidth;
@@ -286,10 +407,10 @@ def comments_card(comments, status="ok"):
     return head + f'<div class="ticker" style="--dur:{duration}s"><div class="ticker-track">{items}{items}</div></div>' + note
 
 
-def build_html(state, party_slots=None, comments=None, comment_status="ok", fraud=None, ticker=""):
+def build_html(state, party_slots=None, comments=None, comment_status="ok", fraud=None, ticker="", revotes=None, disputes=None):
     """The complete map page for the current results, as one HTML string."""
     slots = party_slots or state["party_slots"]
-    data = {"map": tally.areas(), "parties": ui.party_list(slots), "payload": tally.widget_payload(state, fraud)}
+    data = {"map": tally.areas(), "parties": ui.party_list(slots), "payload": tally.widget_payload(state, fraud, revotes, disputes)}
     blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     page = (_PAGE.replace("__BLUE__", ui.IEC_BLUE).replace("__LOGOS__", ui.logo_css())
             .replace("__COMMENTS__", comments_card(comments or [], comment_status)).replace("__DATA__", blob))

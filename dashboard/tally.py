@@ -113,13 +113,17 @@ def build(events, revotes, party_slots):
     }
 
 
-def widget_payload(state, fraud=None):
+def widget_payload(state, fraud=None, revotes=None, disputes=None):
     """Compact numbers for the browser map: arrays only, no geometry. `fraud` = fraud.summarise(...) or None."""
     out = {"slots": state["party_slots"], "seatsNat": state["seats_nat"], "seatsProv": state["seats_prov"],
            "provSeatTotals": PROVINCIAL_SEATS, "natSeatTotal": NATIONAL_SEATS, "ballots": {}}
     if fraud and fraud.get("ok"):
         out["fraud"] = {"ok": True, "total": fraud["by_province"], "deceased": fraud["deceased_by_province"],
                         "foreign": fraud["foreign_by_province"]}
+    # Status board: re-votes that were opened on the blockchain, and the disputes the owner flagged
+    out["revotes"] = [{"b": r.get("ballot"), "m": r.get("muni"), "r": r.get("new_round"), "blk": r.get("block")}
+                      for r in (revotes or [])]
+    out["disputes"] = {"ok": bool(disputes and disputes.get("ok")), "items": (disputes or {}).get("items", [])}
     for b in (0, 1):
         t = state["ballots"][b]
         out["ballots"][str(b)] = {"nat": t["nat"], "prov": t["prov"],

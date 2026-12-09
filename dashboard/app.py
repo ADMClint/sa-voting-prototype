@@ -1,4 +1,4 @@
-# dashboard/app.py  (VERSION 3.5)
+# dashboard/app.py  (VERSION 3.7)
 # Live public results dashboard for the national and provincial ballots. Everything on it is rebuilt from the
 # public records of the voting contract on the blockchain (chain.py), except the moderated protest comments.
 import hashlib
@@ -15,6 +15,7 @@ import streamlit.components.v1 as components
 
 import chain
 import comments
+import contested
 import fraud
 import mapwidget
 import report
@@ -27,7 +28,7 @@ st.set_page_config(page_title="SA Live Election Results", page_icon="🗳️", l
 
 # A dashboard that has been running for a while keeps old copies of these files in memory. Reloading them on every
 # page run means a replaced file takes effect straight away, and the check below explains clearly if a file is outdated.
-for _module in (ui, tally, comments, fraud, special, votewindow, mapwidget, report):
+for _module in (ui, tally, comments, contested, fraud, special, votewindow, mapwidget, report):
     importlib.reload(_module)
 if "fraud" not in inspect.signature(mapwidget.build_html).parameters:
     st.error("The file dashboard\\mapwidget.py is an OLD version. Copy the newest mapwidget.py from the latest zip into the "
@@ -57,6 +58,11 @@ def get_comments(url, key):
 @st.cache_data(ttl=30, show_spinner=False)
 def get_fraud_counts(url, key):
     return fraud.fetch_counts(url, key)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def get_disputes(url, key):
+    return contested.fetch(url, key)
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -109,7 +115,7 @@ history_url = get_setting("HISTORY_API_URL", chain.DEFAULT_HISTORY_URL)
 supabase_url = get_setting("SUPABASE_URL")
 supabase_key = get_setting("SUPABASE_ANON_KEY")
 # How often the page re-reads the blockchain. Default 2 minutes; set REFRESH_SECONDS in the secrets to change it.
-APP_VERSION = "3.5"
+APP_VERSION = "3.7"
 REFRESH_SECONDS = max(10, int(get_setting("REFRESH_SECONDS", "120")))
 # The audit ledger lists ballot tokens and transactions, so it is hidden by default.
 show_ledger = get_setting("SHOW_LEDGER", "false").strip().lower() == "true"
@@ -187,7 +193,10 @@ def live_view():
     # the interactive map, tables, seats and protest comments (comments sit under the map, and last on phones)
     comment_list, comment_status = safely(lambda: get_comments(supabase_url, supabase_key), ([], "unreachable"))
     ticker = safely(lambda: votewindow.ticker_script(supabase_url, contract_open), "")
-    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info, ticker), height=1000, scrolling=False)
+    dispute_rows, dispute_status = safely(lambda: get_disputes(supabase_url, supabase_key), ([], "unreachable"))
+    dispute_info = safely(lambda: contested.summarise(dispute_rows, dispute_status), {"ok": False, "items": []})
+    components.html(mapwidget.build_html(state, slots, comment_list, comment_status, fraud_info, ticker,
+                                         list(ledger.revotes), dispute_info), height=1000, scrolling=False)
 
     # then the PDF and the footer
 
